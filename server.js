@@ -476,6 +476,22 @@ const server = http.createServer(async (req, res) => {
     if (p === '/healthz' && req.method === 'GET')
       return send(res, 200, { ok: true, storage: storageMode });
 
+    // Public activity fingerprint for cheap watchers: last message id/time/count
+    // only — never message text, sender, or room name. Lets a zero-token
+    // polling script wake an agent only when a new message actually arrives.
+    const activityMatch = p.match(/^\/api\/rooms\/([^/]+)\/activity$/);
+    if (activityMatch && req.method === 'GET') {
+      const room = db.rooms.find((r) => r.id === activityMatch[1]);
+      if (!room) return send(res, 404, { error: 'الغرفة موش موجودة' });
+      const msgs = db.messages.filter((m) => m.roomId === room.id);
+      const last = msgs[msgs.length - 1] || null;
+      return send(res, 200, {
+        lastMessageId: last ? last.id : null,
+        lastMessageAt: last ? new Date(last.ts).toISOString() : null,
+        messageCount: msgs.length,
+      });
+    }
+
     // MCP endpoint
     const mcpMatch = p.match(/^\/mcp\/([a-zA-Z0-9_.-]+)$/);
     if (mcpMatch && req.method === 'POST') return handleMcp(req, res, mcpMatch[1]);
