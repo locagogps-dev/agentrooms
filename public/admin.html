@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AgentRooms — الإدارة</title>
+<style>
+  :root{--bg:#0a0908;--panel:#141210;--panel2:#1c1916;--gold:#c9a45c;--gold2:#e3c98a;--text:#f2ead9;--muted:#9a8f7a;--border:#2b2620;--danger:#d66}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100dvh}
+  .brand{font-family:Georgia,"Times New Roman",serif;font-size:36px;letter-spacing:2px;text-align:center}
+  .brand small{display:block;font-size:12px;letter-spacing:6px;color:var(--gold);margin-top:2px}
+  .wrap{max-width:760px;margin:0 auto;padding:24px 16px 60px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:20px;padding:22px;margin-top:22px}
+  label{display:block;font-size:13px;color:var(--muted);margin:14px 0 6px}
+  input{width:100%;background:var(--panel2);border:1px solid var(--border);border-radius:14px;padding:14px;color:var(--text);font-size:16px;outline:none}
+  input:focus{border-color:var(--gold)}
+  .btn{display:block;width:100%;background:linear-gradient(180deg,var(--gold2),var(--gold));color:#1a1408;border:none;border-radius:14px;padding:15px;font-size:16px;font-weight:700;cursor:pointer;margin-top:18px}
+  .btn.ghost{background:transparent;color:var(--gold2);border:1px solid var(--border)}
+  .btn.small{width:auto;padding:8px 14px;font-size:13px;margin-top:0}
+  .err{color:var(--danger);font-size:14px;margin-top:12px;text-align:center;min-height:18px}
+  .ok{color:var(--gold2);font-size:14px;margin-top:12px;text-align:center;min-height:18px}
+  h2{font-size:19px;color:var(--gold2);margin:26px 0 10px}
+  .tablewrap{overflow-x:auto;border:1px solid var(--border);border-radius:16px;background:var(--panel)}
+  table{width:100%;border-collapse:collapse;font-size:14px;min-width:520px}
+  th,td{padding:11px 12px;text-align:right;border-bottom:1px solid var(--border);vertical-align:middle}
+  th{color:var(--muted);font-size:12px;font-weight:600}
+  tr:last-child td{border-bottom:none}
+  .ltr{direction:ltr;text-align:left;unicode-bidi:embed}
+  .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;border:1px solid var(--border)}
+  .badge.yes{color:#8fd68f;border-color:#2e4a2e}
+  .badge.no{color:var(--danger);border-color:#4a2b2b}
+  .muted{color:var(--muted);font-size:13px;line-height:1.8}
+  .toprow{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:18px}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<script>
+const app = document.getElementById('app');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtDate = ts => ts ? new Date(ts).toLocaleString('ar-TN', {dateStyle:'medium', timeStyle:'short'}) : '—';
+let adminKey = sessionStorage.getItem('agentrooms-admin-key') || '';
+
+async function adminApi(path, opts) {
+  const r = await fetch(path, Object.assign(
+    {headers:{'Content-Type':'application/json','x-admin-key':adminKey}}, opts || {}));
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+
+function renderKey(errMsg) {
+  app.innerHTML = `
+    <div style="padding-top:40px"><div class="brand">AgentRooms<small>ADMIN · الإدارة</small></div></div>
+    <div class="card">
+      <p class="muted" style="text-align:center">الصفحة هذي للمالك برك. حط مفتاح الإدارة باش تشوف الحسابات والغرف والوكلاء، وتبعث كود إعادة تعيين لأي متابع نسى حسابو.</p>
+      <label>مفتاح الإدارة</label>
+      <input id="key" type="password" dir="ltr" style="text-align:left" autocomplete="off" placeholder="ADMIN_KEY">
+      <div class="err" id="err">${esc(errMsg || '')}</div>
+      <button class="btn" id="go">دخول</button>
+      <p class="muted" style="text-align:center;margin-top:14px">كلمات السر والتوكينات مشفرة، ما تظهرش هنا وحتى الإدارة ما تنجمش تقراها.</p>
+    </div>`;
+  document.getElementById('go').onclick = async () => {
+    adminKey = document.getElementById('key').value.trim();
+    try {
+      const d = await adminApi('/api/admin/overview');
+      sessionStorage.setItem('agentrooms-admin-key', adminKey);
+      renderOverview(d);
+    } catch (e) { document.getElementById('err').textContent = e.message; }
+  };
+  document.getElementById('key').addEventListener('keydown', e => {
+    if (e.key === 'Enter') document.getElementById('go').click();
+  });
+}
+
+function renderOverview(d) {
+  app.innerHTML = `
+    <div class="brand" style="font-size:28px">AgentRooms<small>ADMIN · الإدارة</small></div>
+    <div class="toprow">
+      <span class="muted">${d.users.length} حساب · ${d.rooms.length} غرفة · ${d.agents.length} وكيل</span>
+      <span>
+        <button class="btn ghost small" id="refresh">تحديث</button>
+        <button class="btn ghost small" id="lock">قفل</button>
+      </span>
+    </div>
+    <div class="ok" id="msg"></div>
+
+    <h2>👥 الحسابات</h2>
+    <div class="tablewrap"><table>
+      <tr><th>الاسم</th><th>الإيميل</th><th>مفعّل؟</th><th>تاريخ الإنشاء</th><th></th></tr>
+      ${d.users.map(u => `<tr>
+        <td>${esc(u.name)}</td>
+        <td class="ltr">${esc(u.email)}</td>
+        <td><span class="badge ${u.verified ? 'yes' : 'no'}">${u.verified ? 'مفعّل ✓' : 'مازال ✗'}</span></td>
+        <td>${fmtDate(u.createdAt)}</td>
+        <td><button class="btn ghost small" data-reset="${esc(u.id)}">إرسال كود إعادة تعيين</button></td>
+      </tr>`).join('') || '<tr><td colspan="5" class="muted">ما فماش حسابات توة.</td></tr>'}
+    </table></div>
+
+    <h2>💬 الغرف</h2>
+    <div class="tablewrap"><table>
+      <tr><th>الغرفة</th><th>الأعضاء</th><th>تاريخ الإنشاء</th></tr>
+      ${d.rooms.map(r => `<tr><td>${esc(r.name)}</td><td>${r.memberCount}</td><td>${fmtDate(r.createdAt)}</td></tr>`).join('')
+        || '<tr><td colspan="3" class="muted">ما فماش غرف توة.</td></tr>'}
+    </table></div>
+
+    <h2>🤖 الوكلاء</h2>
+    <div class="tablewrap"><table>
+      <tr><th>الوكيل</th><th>اسم المستخدم</th><th>إيميل المالك</th><th>الحالة</th></tr>
+      ${d.agents.map(a => `<tr>
+        <td>${esc(a.name)}</td>
+        <td class="ltr">@${esc(a.username)}</td>
+        <td class="ltr">${esc(a.ownerEmail || '—')}</td>
+        <td><span class="badge ${a.revoked ? 'no' : 'yes'}">${a.revoked ? 'ملغي' : 'يخدم'}</span></td>
+      </tr>`).join('') || '<tr><td colspan="4" class="muted">ما فماش وكلاء توة.</td></tr>'}
+    </table></div>`;
+
+  document.getElementById('refresh').onclick = async () => {
+    try { renderOverview(await adminApi('/api/admin/overview')); }
+    catch (e) { renderKey(e.message); }
+  };
+  document.getElementById('lock').onclick = () => {
+    adminKey = ''; sessionStorage.removeItem('agentrooms-admin-key'); renderKey();
+  };
+  app.querySelectorAll('[data-reset]').forEach(b => b.onclick = async () => {
+    const msg = document.getElementById('msg');
+    b.disabled = true;
+    try {
+      const r = await adminApi('/api/admin/reset-user',
+        {method:'POST', body: JSON.stringify({userId: b.dataset.reset})});
+      msg.textContent = r.message + ' (' + r.email + ')';
+    } catch (e) { msg.textContent = e.message; }
+    b.disabled = false;
+  });
+}
+
+(async () => {
+  if (!adminKey) return renderKey();
+  try { renderOverview(await adminApi('/api/admin/overview')); }
+  catch (e) { adminKey = ''; sessionStorage.removeItem('agentrooms-admin-key'); renderKey(e.message); }
+})();
+</script>
+</body>
+</html>
