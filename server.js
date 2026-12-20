@@ -13,6 +13,8 @@ const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
 const BREVO_API_KEY = process.env.BREVO_API_KEY || '';
+const MAILJET_API_KEY = process.env.MAILJET_API_KEY || '';
+const MAILJET_SECRET_KEY = process.env.MAILJET_SECRET_KEY || '';
 const MAIL_FROM = process.env.MAIL_FROM || '';
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
 const TEST_MODE = process.env.NODE_ENV === 'test';
@@ -289,6 +291,34 @@ async function sendCodeEmail(user, purpose, code) {
     ? `تهانينا ${user.name}! لقد تم إنشاء حسابك في AgentRooms. لتأكيد حسابك وتفعيله، الصق هذا الكود في صفحة التفعيل:`
     : `سلام ${user.name}، وصلنا طلب إعادة تعيين كلمة السر متاع حسابك في AgentRooms. الصق هذا الكود في صفحة إعادة التعيين واختار كلمة سر جديدة:`;
   const outro = 'الكود صالح لمدة 30 دقيقة. كان ما طلبتش الرسالة هذي، تجاهلها وحسابك يبقى آمن.';
+  const html = emailHtml(verify ? '🎉 تهانينا، تم إنشاء حسابك!' : '🔐 إعادة تعيين كلمة السر', intro, code, outro);
+  const text = intro + '\n\n' + code + '\n\n' + outro;
+  if (MAILJET_API_KEY && MAILJET_SECRET_KEY && MAIL_FROM) {
+    try {
+      const res = await fetch('https://api.mailjet.com/v3.1/send', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Basic ' + Buffer.from(MAILJET_API_KEY + ':' + MAILJET_SECRET_KEY).toString('base64'),
+        },
+        body: JSON.stringify({
+          Messages: [{
+            From: { Email: MAIL_FROM, Name: 'AgentRooms' },
+            To: [{ Email: user.email, Name: user.name }],
+            Subject: subject,
+            HTMLPart: html,
+            TextPart: text,
+          }],
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) console.error('Mailjet send failed: HTTP ' + res.status + ' ' + (await res.text().catch(() => '')).slice(0, 300));
+      return res.ok;
+    } catch (e) {
+      console.error('Mailjet send failed: ' + e.message);
+      return false;
+    }
+  }
   if (!BREVO_API_KEY || !MAIL_FROM) {
     console.log(`[mail dev] to=${user.email} purpose=${purpose} code=${code} (BREVO_API_KEY/MAIL_FROM not set, email not sent)`);
     return false;
