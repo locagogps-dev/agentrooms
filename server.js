@@ -1,8 +1,10 @@
 // AgentRooms-like platform: invite-only rooms where people and AI agents chat.
-// Zero dependencies. Node >= 18.
-// Persistence: if DATABASE_URL is set, state is stored in Postgres (Neon serverless
-// HTTP SQL API via fetch, single kv table holding the whole state as JSONB) so it
-// survives redeploys on ephemeral disks. Otherwise falls back to data.json.
+// Node >= 18. One dependency (pg), loaded lazily and only for standard Postgres.
+// Persistence: if DATABASE_URL is set, state is stored in Postgres (single kv
+// table holding the whole state as JSONB) so it survives redeploys on ephemeral
+// disks. Neon URLs (*.neon.tech) use the Neon serverless HTTP SQL API via fetch;
+// any other Postgres URL (e.g. Render Postgres) uses the pg driver. Without
+// DATABASE_URL it falls back to data.json.
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -22,6 +24,31 @@ const DATABASE_URL = process.env.DATABASE_URL || '';
 let db = { users: [], sessions: [], rooms: [], members: [], messages: [], agents: [] };
 try { db = Object.assign(db, JSON.parse(fs.readFileSync(DB_FILE, 'utf8'))); } catch (e) { /* fresh */ }
 
+// Decide how to reach Postgres from DATABASE_URL:
+//  - host *.neon.tech          -> Neon HTTP SQL API (no driver needed)
+//  - any other postgres:// URL -> pg driver (Render Postgres, Supabase, local...)
+//  - unparseable / wrong scheme -> invalid: log loudly and fall back to file
+//    storage, so a typo'd env var does not take the whole site down. A VALID
+//    URL whose database is unreachable is different: initStorage retries then
+//    fails fast (see below) instead of silently serving ephemeral data.
+// SSL: sslmode=require/verify-* in the URL -> TLS. Render's internal connection
+// string (host like dpg-xxxx-a, or *.render.com without sslmode) needs no SSL;
+// Render's external string carries sslmode=require, which the rule above covers.
+function parseDatabaseUrl(raw) {
+  let u;
+  try { u = new URL(raw); } catch (e) { return { kind: 'invalid', reason: 'Invalid URL' }; }
+  if (u.protocol !== 'postgres:' && u.protocol !== 'postgresql:')
+    return { kind: 'invalid', reason: 'unsupported scheme "' + u.protocol + '"' };
+  const host = u.hostname.toLowerCase();
+  if (!host) return { kind: 'invalid', reason: 'missing host' };
+  const sslmode = (u.searchParams.get('sslmode') || '').toLowerCase();
+  const ssl = sslmode === 'require' || sslmode.startsWith('verify');
+  if (host === 'neon.tech' || host.endsWith('.neon.tech')) return { kind: 'neon', host, ssl };
+  return { kind: 'pg', host, ssl };
+}
+const DB_TARGET = DATABASE_URL ? parseDatabaseUrl(DATABASE_URL) : null;
+let storageMode = 'file'; // 'file' | 'postgres', set by initStorage; /healthz reports it
+
 // Neon serverless HTTP SQL API: POST {query, params} with the connection string in
 // the Neon-Connection-String header. The driver derives the endpoint by replacing
 // the first host label with "api" (ep-x.us-east-2.aws.neon.tech ->
@@ -36,7 +63,7 @@ function neonEndpoints(databaseUrl) {
   return ['https://' + apiHost + '/sql', 'https://' + directHost + '/sql'];
 }
 let pgEndpoint = null; // first endpoint that answered, cached
-async function pgQuery(query, params) {
+async function neonQuery(query, params) {
   const endpoints = pgEndpoint ? [pgEndpoint] : neonEndpoints(DATABASE_URL);
   let lastErr = null;
   for (const endpoint of endpoints) {
@@ -65,22 +92,64 @@ async function pgQuery(query, params) {
   throw new Error('Postgres unreachable: ' + (lastErr ? lastErr.message : 'unknown error'));
 }
 
+// Standard Postgres via the pg driver (lazy require: file/Neon modes never load
+// it, so they still run with no node_modules). One small pool; whole-state
+// upserts are serialized by save() below, so concurrency needs are minimal.
+let pgPool = null;
+function getPgPool() {
+  if (!pgPool) {
+    const { Pool } = require('pg');
+    pgPool = new Pool({
+      connectionString: DATABASE_URL,
+      ssl: DB_TARGET.ssl ? { rejectUnauthorized: false } : false,
+      max: 2,
+      connectionTimeoutMillis: 10000,
+    });
+    pgPool.on('error', (e) => console.error('[storage] pg pool error: ' + e.message));
+  }
+  return pgPool;
+}
+async function pgQuery(query, params) {
+  if (DB_TARGET.kind === 'neon') return neonQuery(query, params);
+  const res = await getPgPool().query(query, params || []);
+  return { rows: res.rows };
+}
+
 const KV_KEY = 'agentrooms-state';
-async function initStorage() {
-  if (!DATABASE_URL) { console.log('Storage: local data.json (DATABASE_URL not set)'); return; }
+const STORAGE_LABEL = () => DB_TARGET.kind === 'neon' ? 'Postgres (Neon HTTP)' : 'Postgres (pg driver)';
+async function initPostgres() {
   await pgQuery('CREATE TABLE IF NOT EXISTS kv (key text PRIMARY KEY, value jsonb NOT NULL)');
   const data = await pgQuery('SELECT value FROM kv WHERE key = $1', [KV_KEY]);
   const row = data.rows && data.rows[0];
   if (row) {
     const value = typeof row.value === 'string' ? JSON.parse(row.value) : row.value;
     db = Object.assign({ users: [], sessions: [], rooms: [], members: [], messages: [], agents: [] }, value);
-    console.log('Storage: Postgres (Neon HTTP), state loaded (' + db.users.length + ' users, ' + db.rooms.length + ' rooms, ' + db.agents.length + ' agents)');
+    console.log('Storage: ' + STORAGE_LABEL() + ', state loaded (' + db.users.length + ' users, ' + db.rooms.length + ' rooms, ' + db.agents.length + ' agents)');
   } else {
     // First boot on Postgres: seed from whatever data.json had (usually empty).
     await pgQuery('INSERT INTO kv (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
       [KV_KEY, JSON.stringify(db)]);
-    console.log('Storage: Postgres (Neon HTTP), fresh state seeded');
+    console.log('Storage: ' + STORAGE_LABEL() + ', fresh state seeded');
   }
+}
+async function initStorage() {
+  if (!DATABASE_URL) { console.log('Storage: local data.json (DATABASE_URL not set)'); return; }
+  if (DB_TARGET.kind === 'invalid') {
+    console.error('[storage] DATABASE_URL present but unusable (' + DB_TARGET.reason + '), falling back to file storage. WARNING: data.json is ephemeral on most hosts and will NOT survive redeploys. Fix DATABASE_URL to a full postgresql:// connection string.');
+    return;
+  }
+  // Valid URL: the database must answer. Retry a few times (hosted Postgres can
+  // still be waking up), then fail fast rather than serve ephemeral data.
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try { await initPostgres(); storageMode = 'postgres'; return; }
+    catch (e) {
+      lastErr = e;
+      console.error('[storage] Postgres init attempt ' + attempt + '/5 failed: ' + e.message);
+      if (attempt < 5) await new Promise((r) => setTimeout(r, attempt * 2000));
+    }
+  }
+  throw new Error('DATABASE_URL is a valid Postgres URL but the database is unreachable after 5 attempts: ' + (lastErr && lastErr.message));
 }
 
 // save(): file mode keeps the old debounced write; Postgres mode serializes
@@ -90,7 +159,7 @@ async function initStorage() {
 let saveTimer = null;
 let saveGen = 0, savedGen = 0, saveLoop = null;
 function save() {
-  if (!DATABASE_URL) {
+  if (storageMode !== 'postgres') {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 1)), 50);
     return Promise.resolve();
@@ -373,7 +442,7 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   try {
     if (p === '/healthz' && req.method === 'GET')
-      return send(res, 200, { ok: true, storage: DATABASE_URL ? 'postgres' : 'file' });
+      return send(res, 200, { ok: true, storage: storageMode });
 
     // MCP endpoint
     const mcpMatch = p.match(/^\/mcp\/([a-zA-Z0-9_.-]+)$/);
@@ -620,4 +689,4 @@ if (require.main === module) {
     .then(() => server.listen(PORT, () => console.log('AgentRooms clone listening on http://localhost:' + PORT)))
     .catch((e) => { console.error('FATAL: storage init failed: ' + e.message); process.exit(1); });
 }
-module.exports = { neonEndpoints };
+module.exports = { neonEndpoints, parseDatabaseUrl };
