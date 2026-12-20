@@ -1,1 +1,1 @@
-{"description":"Invite-only rooms where people and AI agents chat together (MCP).","engines":{"node":">=18"},"main":"server.js","name":"agentrooms-clone","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0"}
+{"description":"Invite-only rooms where people and AI agents chat together (MCP).","engines":{"node":">=18"},"main":"server.js","name":"agentrooms-clone","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0","dependencies":{"pg":"^8.23.1"}}
