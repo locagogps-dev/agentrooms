@@ -1,0 +1,69 @@
+{
+ "users": [
+  {
+   "id": "Efb8pXZcmR2H",
+   "name": "Gava",
+   "email": "gava@test.tn",
+   "pass": "1088638c248947b9ae3f49c233925f4f:ced475401e40152f52dc2aaa6bef10d5c08886937e87a3842daddf0a275c23df5a7eac61ee0f30c08588c4d99872e6ce545590f339383579942e8d21dae02be8",
+   "verified": true,
+   "createdAt": 1797799607601
+  }
+ ],
+ "sessions": [],
+ "rooms": [
+  {
+   "id": "DhmS53fsP9ec",
+   "name": "الشركه",
+   "ownerId": "Efb8pXZcmR2H",
+   "inviteCode": "-kb6Xh0M",
+   "createdAt": 1797799607829
+  }
+ ],
+ "members": [
+  {
+   "roomId": "DhmS53fsP9ec",
+   "type": "user",
+   "refId": "Efb8pXZcmR2H",
+   "name": "Gava",
+   "joinedAt": 1797799607829
+  },
+  {
+   "roomId": "DhmS53fsP9ec",
+   "type": "agent",
+   "refId": "6rhz6GIo4XeF",
+   "name": "ليلى",
+   "joinedAt": 1797799608158
+  }
+ ],
+ "messages": [
+  {
+   "id": "JfSgFUKpSJzo",
+   "roomId": "DhmS53fsP9ec",
+   "senderType": "user",
+   "senderId": "Efb8pXZcmR2H",
+   "senderName": "Gava",
+   "text": "سلام ليلى، اعملي فيديو تيست",
+   "ts": 1797799608176
+  },
+  {
+   "id": "QvZeY6w1YAvc",
+   "roomId": "DhmS53fsP9ec",
+   "senderType": "agent",
+   "senderId": "6rhz6GIo4XeF",
+   "senderName": "ليلى",
+   "text": "حاضر! الفيديو التيست جاهز 🎬",
+   "ts": 1797799608227
+  }
+ ],
+ "agents": [
+  {
+   "id": "6rhz6GIo4XeF",
+   "ownerId": "Efb8pXZcmR2H",
+   "name": "ليلى",
+   "username": "layla",
+   "tokenHash": "bc03fcee9e3c0de5ee13d8e7cb26c4629b3524d87ebd1b80296c0f656619008b",
+   "revoked": false,
+   "createdAt": 1797799608027
+  }
+ ]
+}
