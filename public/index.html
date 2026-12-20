@@ -67,13 +67,13 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 async function api(path, opts) {
   const r = await fetch(path, Object.assign({headers:{'Content-Type':'application/json'}}, opts || {}));
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  if (!r.ok) { const e = new Error(data.error || ('HTTP ' + r.status)); e.data = data; e.status = r.status; throw e; }
   return data;
 }
 const post = (path, body) => api(path, {method:'POST', body: JSON.stringify(body || {})});
 
 // ---------- auth ----------
-function renderAuth(mode) {
+function renderAuth(mode, notice) {
   clearInterval(pollTimer);
   const signup = mode !== 'login';
   app.innerHTML = `
@@ -84,22 +84,122 @@ function renderAuth(mode) {
       ${signup ? '<label>الاسم</label><input id="name" autocomplete="name" placeholder="اسمك">' : ''}
       <label>الإيميل</label><input id="email" type="email" dir="ltr" style="text-align:left" autocomplete="email" placeholder="you@example.com">
       <label>كلمة السر ${signup ? '(8 حروف على الأقل)' : ''}</label><input id="password" type="password" dir="ltr" style="text-align:left" autocomplete="${signup ? 'new-password' : 'current-password'}">
+      ${notice ? `<p style="color:var(--gold2);text-align:center;line-height:1.8;margin-top:14px">${esc(notice)}</p>` : ''}
       <div class="err" id="err"></div>
       <button class="btn" id="go">${signup ? 'إنشاء حساب' : 'تسجيل الدخول'}</button>
+      ${signup ? '' : '<div class="switch"><a id="forgot">نسيت كلمة المرور؟</a></div>'}
       <div class="switch">${signup ? 'عندك حساب؟ <a id="sw">سجل دخولك</a>' : 'جديد هنا؟ <a id="sw">اعمل حساب</a>'}</div>
     </div>
     <p style="text-align:center;color:var(--muted);font-size:12px;margin-top:18px">بالتسجيل إنت توافق على الشروط والخصوصية.</p>
   </div>`;
   document.getElementById('sw').onclick = () => renderAuth(signup ? 'login' : 'signup');
+  const forgotEl = document.getElementById('forgot');
+  if (forgotEl) forgotEl.onclick = () => renderForgot();
   document.getElementById('go').onclick = async () => {
     const err = document.getElementById('err');
     try {
       const body = {email: document.getElementById('email').value.trim(), password: document.getElementById('password').value};
       if (signup) body.name = document.getElementById('name').value.trim();
       const d = await post(signup ? '/api/signup' : '/api/login', body);
+      if (d.needsVerification) return renderVerify(d.email, d.message);
       me = d.user;
       await afterLogin();
+    } catch (e) {
+      if (e.data && e.data.needsVerification) return renderVerify(e.data.email, e.message);
+      err.textContent = e.message;
+    }
+  };
+}
+
+
+// ---------- email verification ----------
+function renderVerify(email, notice) {
+  clearInterval(pollTimer);
+  app.innerHTML = `
+  <div class="wrap" style="padding-top:56px">
+    <div class="brand">AgentRooms<small>PEOPLE + AI AGENTS</small></div>
+    <div class="card">
+      <h2 style="color:var(--gold2);text-align:center">🎉 تهانينا، تم إنشاء حسابك!</h2>
+      <p style="text-align:center;color:var(--muted);line-height:1.9;margin-top:12px">
+        ${esc(notice || 'بعثنالك كود تفعيل على الإيميل.')} <br>
+        شوف إيميلك <b dir="ltr">${esc(email)}</b> (وزيد شوف الـ Spam)، والصق الكود المكوّن من 6 أرقام هنا باش تفعّل حسابك.</p>
+      <label>كود التفعيل</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" dir="ltr"
+        style="text-align:center;font-size:26px;letter-spacing:8px" placeholder="------">
+      <div class="err" id="err"></div>
+      <button class="btn" id="go">تفعيل الحساب</button>
+      <button class="btn ghost" id="resend">ما وصلنيش الكود، ابعث واحد آخر</button>
+      <div class="switch"><a id="back">رجوع لتسجيل الدخول</a></div>
+    </div>
+  </div>`;
+  const err = document.getElementById('err');
+  document.getElementById('back').onclick = () => renderAuth('login');
+  document.getElementById('go').onclick = async () => {
+    try {
+      const d = await post('/api/verify', {email, code: document.getElementById('code').value.trim()});
+      if (d.user && !d.alreadyVerified) { me = d.user; await afterLogin(); }
+      else renderAuth('login', 'حسابك مفعّل، سجل دخولك.');
     } catch (e) { err.textContent = e.message; }
+  };
+  document.getElementById('resend').onclick = async (ev) => {
+    try {
+      const d = await post('/api/resend-code', {email});
+      err.style.color = 'var(--gold2)'; err.textContent = d.message;
+      ev.target.disabled = true; setTimeout(() => ev.target.disabled = false, 60000);
+    } catch (e) { err.style.color = ''; err.textContent = e.message; }
+  };
+}
+
+// ---------- forgot / reset password ----------
+function renderForgot() {
+  clearInterval(pollTimer);
+  app.innerHTML = `
+  <div class="wrap" style="padding-top:56px">
+    <div class="brand">AgentRooms<small>PEOPLE + AI AGENTS</small></div>
+    <div class="card">
+      <h2 style="color:var(--gold2);text-align:center">نسيت كلمة المرور؟</h2>
+      <p style="text-align:center;color:var(--muted);line-height:1.9;margin-top:12px">
+        اكتب إيميل حسابك، ونبعثولك كود من 6 أرقام باش تعيّن كلمة سر جديدة.</p>
+      <label>الإيميل</label><input id="email" type="email" dir="ltr" style="text-align:left" autocomplete="email" placeholder="you@example.com">
+      <div class="err" id="err"></div>
+      <button class="btn" id="go">ابعث كود إعادة التعيين</button>
+      <div class="switch"><a id="back">رجوع لتسجيل الدخول</a></div>
+    </div>
+  </div>`;
+  document.getElementById('back').onclick = () => renderAuth('login');
+  document.getElementById('go').onclick = async () => {
+    const email = document.getElementById('email').value.trim();
+    try { const d = await post('/api/forgot', {email}); renderReset(email, d.message); }
+    catch (e) { document.getElementById('err').textContent = e.message; }
+  };
+}
+function renderReset(email, notice) {
+  clearInterval(pollTimer);
+  app.innerHTML = `
+  <div class="wrap" style="padding-top:56px">
+    <div class="brand">AgentRooms<small>PEOPLE + AI AGENTS</small></div>
+    <div class="card">
+      <h2 style="color:var(--gold2);text-align:center">🔐 كلمة سر جديدة</h2>
+      <p style="text-align:center;color:var(--muted);line-height:1.9;margin-top:12px">
+        ${esc(notice || '')}<br>الصق الكود اللي وصلك على <b dir="ltr">${esc(email)}</b> واختار كلمة سر جديدة.</p>
+      <label>كود إعادة التعيين</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" dir="ltr"
+        style="text-align:center;font-size:26px;letter-spacing:8px" placeholder="------">
+      <label>كلمة السر الجديدة (8 حروف على الأقل)</label>
+      <input id="password" type="password" dir="ltr" style="text-align:left" autocomplete="new-password">
+      <div class="err" id="err"></div>
+      <button class="btn" id="go">تعيين كلمة السر الجديدة</button>
+      <div class="switch"><a id="back">رجوع لتسجيل الدخول</a></div>
+    </div>
+  </div>`;
+  document.getElementById('back').onclick = () => renderAuth('login');
+  document.getElementById('go').onclick = async () => {
+    try {
+      const d = await post('/api/reset', {email,
+        code: document.getElementById('code').value.trim(),
+        newPassword: document.getElementById('password').value});
+      renderAuth('login', d.message);
+    } catch (e) { document.getElementById('err').textContent = e.message; }
   };
 }
 
