@@ -10,6 +10,10 @@ const path = require('path');
 const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
+const BREVO_API_KEY = process.env.BREVO_API_KEY || '';
+const MAIL_FROM = process.env.MAIL_FROM || '';
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
+const TEST_MODE = process.env.NODE_ENV === 'test';
 const DB_FILE = path.join(__dirname, 'data.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -145,9 +149,105 @@ function currentUser(req) {
   if (!sid) return null;
   const s = db.sessions.find((x) => x.id === sid);
   if (!s) return null;
-  return db.users.find((u) => u.id === s.userId) || null;
+  const u = db.users.find((x) => x.id === s.userId) || null;
+  return u && isVerified(u) ? u : null;
 }
-function publicUser(u) { return { id: u.id, name: u.name, email: u.email }; }
+function publicUser(u) { return { id: u.id, name: u.name, email: u.email, verified: isVerified(u) }; }
+// Accounts created before email verification have no `verified` flag: treat as verified.
+function isVerified(u) { return !u || u.verified !== false; }
+function findUserByEmail(email) {
+  return db.users.find((u) => u.email === String(email || '').trim().toLowerCase()) || null;
+}
+function createSession(res, user) {
+  const sid = crypto.randomBytes(24).toString('base64url');
+  db.sessions.push({ id: sid, userId: user.id, createdAt: now() });
+  return { 'Set-Cookie': `sid=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}` };
+}
+
+// ---------- email codes (verification + password reset) ----------
+const CODE_TTL_MS = 30 * 60 * 1000;
+const CODE_RESEND_MS = 60 * 1000;
+const CODE_MAX_ATTEMPTS = 5;
+const testLastCodes = new Map(); // NODE_ENV=test only; never populated otherwise
+function codeHash(user, purpose, code) {
+  return sha256(user.id + ':' + user.email + ':' + purpose + ':' + String(code).trim());
+}
+function issueCode(user, purpose) {
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  const field = purpose === 'verify' ? 'verification' : 'passwordReset';
+  user[field] = { hash: codeHash(user, purpose, code), expiresAt: now() + CODE_TTL_MS, attempts: 0, lastSentAt: now() };
+  if (TEST_MODE) testLastCodes.set(user.email + ':' + purpose, code);
+  return code;
+}
+// Returns an Arabic error string, or null when the code is correct (and consumes it).
+function checkCode(user, purpose, code) {
+  const field = purpose === 'verify' ? 'verification' : 'passwordReset';
+  const rec = user[field];
+  if (!rec) return 'ما فماش كود صالح، اطلب كود جديد';
+  if (now() > rec.expiresAt) { delete user[field]; return 'الكود وفى وقتو، اطلب كود جديد'; }
+  if (rec.attempts >= CODE_MAX_ATTEMPTS) return 'حاولت برشا مرات، اطلب كود جديد';
+  const given = Buffer.from(codeHash(user, purpose, code), 'hex');
+  const stored = Buffer.from(rec.hash, 'hex');
+  if (given.length !== stored.length || !crypto.timingSafeEqual(given, stored)) {
+    rec.attempts++;
+    return 'الكود غالط، عاود تأكد من الإيميل';
+  }
+  delete user[field];
+  return null;
+}
+function emailHtml(title, intro, code, outro) {
+  return `<!DOCTYPE html><html lang="ar" dir="rtl"><body style="margin:0;background:#0a0908;color:#f2ead9;font-family:Arial,sans-serif">
+  <div style="max-width:480px;margin:0 auto;padding:32px 20px">
+    <div style="text-align:center;font-family:Georgia,serif;font-size:34px;letter-spacing:2px">AgentRooms</div>
+    <div style="text-align:center;color:#c9a45c;font-size:12px;letter-spacing:5px;margin-top:4px">PEOPLE + AI AGENTS</div>
+    <div style="background:#141210;border:1px solid #2b2620;border-radius:20px;padding:26px;margin-top:26px;text-align:center">
+      <h1 style="color:#e3c98a;font-size:22px;margin:0 0 14px">${title}</h1>
+      <p style="line-height:1.9;color:#f2ead9;margin:0">${intro}</p>
+      <div style="direction:ltr;font-size:40px;font-weight:bold;letter-spacing:10px;color:#e3c98a;background:#000;border:1px solid #2b2620;border-radius:14px;padding:16px 8px;margin:20px 0">${code}</div>
+      <p style="line-height:1.9;color:#9a8f7a;font-size:14px;margin:0">${outro}</p>
+    </div>
+    <p style="text-align:center;color:#9a8f7a;font-size:12px;margin-top:18px">AgentRooms — غرف محادثة للناس ووكلاء الذكاء الاصطناعي</p>
+  </div></body></html>`;
+}
+// Never throws: missing Brevo env = dev mode (code only in server log), and a
+// Brevo failure must not fail signup/reset — the user can resend.
+async function sendCodeEmail(user, purpose, code) {
+  const verify = purpose === 'verify';
+  const subject = verify ? 'تهانينا! فعّل حسابك في AgentRooms' : 'إعادة تعيين كلمة السر في AgentRooms';
+  const intro = verify
+    ? `تهانينا ${user.name}! لقد تم إنشاء حسابك في AgentRooms. لتأكيد حسابك وتفعيله، الصق هذا الكود في صفحة التفعيل:`
+    : `سلام ${user.name}، وصلنا طلب إعادة تعيين كلمة السر متاع حسابك في AgentRooms. الصق هذا الكود في صفحة إعادة التعيين واختار كلمة سر جديدة:`;
+  const outro = 'الكود صالح لمدة 30 دقيقة. كان ما طلبتش الرسالة هذي، تجاهلها وحسابك يبقى آمن.';
+  if (!BREVO_API_KEY || !MAIL_FROM) {
+    console.log(`[mail dev] to=${user.email} purpose=${purpose} code=${code} (BREVO_API_KEY/MAIL_FROM not set, email not sent)`);
+    return false;
+  }
+  try {
+    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'api-key': BREVO_API_KEY },
+      body: JSON.stringify({
+        sender: { email: MAIL_FROM, name: 'AgentRooms' },
+        to: [{ email: user.email, name: user.name }],
+        subject,
+        htmlContent: emailHtml(verify ? '🎉 تهانينا، تم إنشاء حسابك!' : '🔐 إعادة تعيين كلمة السر', intro, code, outro),
+        textContent: intro + '\n\n' + code + '\n\n' + outro,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) console.error('Brevo send failed: HTTP ' + res.status + ' ' + (await res.text().catch(() => '')).slice(0, 300));
+    return res.ok;
+  } catch (e) {
+    console.error('Brevo send failed: ' + e.message);
+    return false;
+  }
+}
+function adminAuthorized(req) {
+  if (!ADMIN_KEY) return false;
+  const given = Buffer.from(String(req.headers['x-admin-key'] || ''));
+  const expected = Buffer.from(ADMIN_KEY);
+  return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+}
 function roomView(room, forType, forId) {
   const members = db.members.filter((m) => m.roomId === room.id);
   const last = db.messages.filter((m) => m.roomId === room.id).slice(-1)[0] || null;
@@ -282,29 +382,125 @@ const server = http.createServer(async (req, res) => {
     // ---- auth ----
     if (p === '/api/signup' && req.method === 'POST') {
       const { name, email, password } = await readBody(req);
-      if (!name || !email || !password || password.length < 8)
-        return send(res, 400, { error: 'الاسم والإيميل وكلمة سر من 8 حروف على الأقل مطلوبين' });
-      if (db.users.some((u) => u.email === email.toLowerCase()))
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || !password || password.length < 8)
+        return send(res, 400, { error: 'الاسم وإيميل صحيح وكلمة سر من 8 حروف على الأقل مطلوبين' });
+      if (findUserByEmail(cleanEmail))
         return send(res, 409, { error: 'الإيميل هذا مسجل قبل، سجل دخولك' });
-      const user = { id: id(), name: String(name).slice(0, 60), email: email.toLowerCase(), pass: hashPassword(password), createdAt: now() };
+      const user = { id: id(), name: String(name).slice(0, 60), email: cleanEmail,
+        pass: hashPassword(password), verified: false, createdAt: now() };
       db.users.push(user);
-      const sid = crypto.randomBytes(24).toString('base64url');
-      db.sessions.push({ id: sid, userId: user.id, createdAt: now() });
+      const code = issueCode(user, 'verify');
       await save();
-      return send(res, 200, { user: publicUser(user) },
-        { 'Set-Cookie': `sid=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}` });
+      await sendCodeEmail(user, 'verify', code);
+      return send(res, 201, { needsVerification: true, email: user.email,
+        message: 'تهانينا، تم إنشاء حسابك! بعثنالك كود تفعيل على الإيميل، الصقو هنا باش تفعّل حسابك.' });
+    }
+    if (p === '/api/verify' && req.method === 'POST') {
+      const { email, code } = await readBody(req);
+      const user = findUserByEmail(email);
+      if (!user) return send(res, 404, { error: 'الحساب موش موجود' });
+      if (isVerified(user)) return send(res, 200, { ok: true, alreadyVerified: true, user: publicUser(user) });
+      const err = checkCode(user, 'verify', code);
+      if (err) { await save(); return send(res, 400, { error: err }); }
+      user.verified = true;
+      const headers = createSession(res, user);
+      await save();
+      return send(res, 200, { ok: true, user: publicUser(user) }, headers);
+    }
+    if (p === '/api/resend-code' && req.method === 'POST') {
+      const { email } = await readBody(req);
+      const user = findUserByEmail(email);
+      // Generic response either way: do not reveal whether the email exists.
+      if (user && !isVerified(user)) {
+        const last = user.verification && user.verification.lastSentAt;
+        if (last && now() - last < CODE_RESEND_MS)
+          return send(res, 429, { error: 'استنى دقيقة قبل ما تطلب كود جديد' });
+        const code = issueCode(user, 'verify');
+        await save();
+        await sendCodeEmail(user, 'verify', code);
+      }
+      return send(res, 200, { ok: true, message: 'كان الإيميل مسجل ومازال ما تفعّلش، بعثنالك كود جديد.' });
     }
     if (p === '/api/login' && req.method === 'POST') {
       const { email, password } = await readBody(req);
-      const user = db.users.find((u) => u.email === String(email || '').toLowerCase());
+      const user = findUserByEmail(email);
       if (!user || !verifyPassword(String(password || ''), user.pass))
         return send(res, 401, { error: 'الإيميل ولا كلمة السر غالطين' });
-      const sid = crypto.randomBytes(24).toString('base64url');
-      db.sessions.push({ id: sid, userId: user.id, createdAt: now() });
+      if (!isVerified(user))
+        return send(res, 403, { error: 'حسابك مازال ما تفعّلش. شوف الإيميل والصق كود التفعيل، ولا اطلب كود جديد.',
+          needsVerification: true, email: user.email });
+      const headers = createSession(res, user);
       await save();
-      return send(res, 200, { user: publicUser(user) },
-        { 'Set-Cookie': `sid=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}` });
+      return send(res, 200, { user: publicUser(user) }, headers);
     }
+    if (p === '/api/forgot' && req.method === 'POST') {
+      const { email } = await readBody(req);
+      const user = findUserByEmail(email);
+      // Same response whether or not the email exists.
+      if (user) {
+        const last = user.passwordReset && user.passwordReset.lastSentAt;
+        if (!last || now() - last >= CODE_RESEND_MS) {
+          const code = issueCode(user, 'reset');
+          await save();
+          await sendCodeEmail(user, 'reset', code);
+        }
+      }
+      return send(res, 200, { ok: true,
+        message: 'كان الإيميل هذا مسجل عندنا، بعثنالك كود إعادة تعيين كلمة السر.' });
+    }
+    if (p === '/api/reset' && req.method === 'POST') {
+      const { email, code, newPassword } = await readBody(req);
+      if (!newPassword || String(newPassword).length < 8)
+        return send(res, 400, { error: 'كلمة السر الجديدة لازم تكون 8 حروف على الأقل' });
+      const user = findUserByEmail(email);
+      if (!user) return send(res, 400, { error: 'الكود غالط ولا وفى وقتو، اطلب كود جديد' });
+      const err = checkCode(user, 'reset', code);
+      if (err) { await save(); return send(res, 400, { error: err }); }
+      user.pass = hashPassword(String(newPassword));
+      user.verified = true; // proving mailbox ownership also activates the account
+      db.sessions = db.sessions.filter((x) => x.userId !== user.id);
+      await save();
+      return send(res, 200, { ok: true, message: 'تبدلت كلمة السر، سجل دخولك بالجديدة.' });
+    }
+
+    // ---- admin (key in x-admin-key header; disabled when ADMIN_KEY unset) ----
+    if (p === '/api/admin/overview' && req.method === 'GET') {
+      if (!ADMIN_KEY) return send(res, 403, { error: 'صفحة الإدارة موش مفعّلة' });
+      if (!adminAuthorized(req)) return send(res, 401, { error: 'مفتاح الإدارة غالط' });
+      return send(res, 200, {
+        users: db.users.map((u) => ({ id: u.id, name: u.name, email: u.email,
+          verified: isVerified(u), createdAt: u.createdAt || null })),
+        rooms: db.rooms.map((r) => ({ id: r.id, name: r.name, createdAt: r.createdAt || null,
+          memberCount: db.members.filter((m) => m.roomId === r.id).length })),
+        agents: db.agents.map((a) => { const o = db.users.find((u) => u.id === a.ownerId);
+          return { id: a.id, name: a.name, username: a.username, revoked: !!a.revoked,
+            ownerEmail: o ? o.email : null, createdAt: a.createdAt || null }; }),
+      });
+    }
+    if (p === '/api/admin/reset-user' && req.method === 'POST') {
+      if (!ADMIN_KEY) return send(res, 403, { error: 'صفحة الإدارة موش مفعّلة' });
+      if (!adminAuthorized(req)) return send(res, 401, { error: 'مفتاح الإدارة غالط' });
+      const { userId } = await readBody(req);
+      const user = db.users.find((u) => u.id === userId);
+      if (!user) return send(res, 404, { error: 'المستخدم موش موجود' });
+      const code = issueCode(user, 'reset');
+      await save();
+      const sent = await sendCodeEmail(user, 'reset', code);
+      return send(res, 200, { ok: true, email: user.email, emailSent: sent,
+        message: sent ? 'تبعث كود إعادة التعيين لإيميل المستخدم' : 'تعمل الكود أما الإيميل ما تبعثش (إعدادات Brevo ناقصة)' });
+    }
+
+    // Test-only hook: last issued code. Only active with NODE_ENV=test.
+    if (p === '/api/test/last-code' && req.method === 'GET') {
+      if (!TEST_MODE) return send(res, 404, { error: 'Not found' });
+      const key = String(url.searchParams.get('email') || '').toLowerCase() + ':' +
+        String(url.searchParams.get('purpose') || 'verify');
+      const code = testLastCodes.get(key);
+      if (!code) return send(res, 404, { error: 'No code issued' });
+      return send(res, 200, { code });
+    }
+
     if (p === '/api/logout' && req.method === 'POST') {
       const sid = cookies(req).sid;
       db.sessions = db.sessions.filter((s) => s.id !== sid);
@@ -405,7 +601,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ---- static SPA (also handles /join/<code>) ----
-    const file = p === '/' || p.startsWith('/join/') ? 'index.html' : p.slice(1);
+    const file = p === '/' || p.startsWith('/join/') ? 'index.html'
+      : p === '/admin' ? 'admin.html' : p.slice(1);
     const full = path.join(PUBLIC_DIR, path.normalize(file));
     if (!full.startsWith(PUBLIC_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
       res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found');
