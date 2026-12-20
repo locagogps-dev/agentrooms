@@ -1,5 +1,8 @@
 // AgentRooms-like platform: invite-only rooms where people and AI agents chat.
-// Zero dependencies. Node >= 18. Data persisted to data.json next to this file.
+// Zero dependencies. Node >= 18.
+// Persistence: if DATABASE_URL is set, state is stored in Postgres (Neon serverless
+// HTTP SQL API via fetch, single kv table holding the whole state as JSONB) so it
+// survives redeploys on ephemeral disks. Otherwise falls back to data.json.
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -11,12 +14,97 @@ const DB_FILE = path.join(__dirname, 'data.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 // ---------- persistence ----------
+const DATABASE_URL = process.env.DATABASE_URL || '';
 let db = { users: [], sessions: [], rooms: [], members: [], messages: [], agents: [] };
 try { db = Object.assign(db, JSON.parse(fs.readFileSync(DB_FILE, 'utf8'))); } catch (e) { /* fresh */ }
+
+// Neon serverless HTTP SQL API: POST {query, params} with the connection string in
+// the Neon-Connection-String header. The driver derives the endpoint by replacing
+// the first host label with "api" (ep-x.us-east-2.aws.neon.tech ->
+// https://api.us-east-2.aws.neon.tech/sql); the direct host /sql is kept as a
+// fallback. NEON_SQL_ENDPOINT overrides both (used by tests with a mock server).
+function neonEndpoints(databaseUrl) {
+  if (process.env.NEON_SQL_ENDPOINT) return [process.env.NEON_SQL_ENDPOINT];
+  const host = new URL(databaseUrl).hostname;
+  const labels = host.split('.');
+  const apiHost = 'api.' + labels.slice(1).join('.');
+  const directHost = host.replace('-pooler.', '.');
+  return ['https://' + apiHost + '/sql', 'https://' + directHost + '/sql'];
+}
+let pgEndpoint = null; // first endpoint that answered, cached
+async function pgQuery(query, params) {
+  const endpoints = pgEndpoint ? [pgEndpoint] : neonEndpoints(DATABASE_URL);
+  let lastErr = null;
+  for (const endpoint of endpoints) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Neon-Connection-String': DATABASE_URL },
+          body: JSON.stringify({ query, params: params || [] }),
+          signal: AbortSignal.timeout(20000),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) { pgEndpoint = endpoint; return data; }
+        const msg = (data && (data.message || data.error)) || ('HTTP ' + res.status);
+        // Wrong endpoint shape -> try the next one; real SQL/auth errors -> stop.
+        if ((res.status === 404 || res.status === 405) && endpoint !== endpoints[endpoints.length - 1]) break;
+        if (res.status >= 500 && attempt === 0) { await new Promise((r) => setTimeout(r, 600)); continue; }
+        throw new Error('Postgres query failed: ' + msg);
+      } catch (e) {
+        if (e.message && e.message.startsWith('Postgres query failed')) throw e;
+        lastErr = e; // network error / timeout: retry once, then next endpoint
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 600));
+      }
+    }
+  }
+  throw new Error('Postgres unreachable: ' + (lastErr ? lastErr.message : 'unknown error'));
+}
+
+const KV_KEY = 'agentrooms-state';
+async function initStorage() {
+  if (!DATABASE_URL) { console.log('Storage: local data.json (DATABASE_URL not set)'); return; }
+  await pgQuery('CREATE TABLE IF NOT EXISTS kv (key text PRIMARY KEY, value jsonb NOT NULL)');
+  const data = await pgQuery('SELECT value FROM kv WHERE key = $1', [KV_KEY]);
+  const row = data.rows && data.rows[0];
+  if (row) {
+    const value = typeof row.value === 'string' ? JSON.parse(row.value) : row.value;
+    db = Object.assign({ users: [], sessions: [], rooms: [], members: [], messages: [], agents: [] }, value);
+    console.log('Storage: Postgres (Neon HTTP), state loaded (' + db.users.length + ' users, ' + db.rooms.length + ' rooms, ' + db.agents.length + ' agents)');
+  } else {
+    // First boot on Postgres: seed from whatever data.json had (usually empty).
+    await pgQuery('INSERT INTO kv (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
+      [KV_KEY, JSON.stringify(db)]);
+    console.log('Storage: Postgres (Neon HTTP), fresh state seeded');
+  }
+}
+
+// save(): file mode keeps the old debounced write; Postgres mode serializes
+// whole-state upserts through one loop (generation counter, so a mutation made
+// while a write is in flight triggers exactly one follow-up write with the
+// latest state) and returns a promise callers await before responding.
 let saveTimer = null;
+let saveGen = 0, savedGen = 0, saveLoop = null;
 function save() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 1)), 50);
+  if (!DATABASE_URL) {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 1)), 50);
+    return Promise.resolve();
+  }
+  saveGen++;
+  if (!saveLoop) {
+    saveLoop = (async () => {
+      try {
+        while (savedGen < saveGen) {
+          const gen = saveGen;
+          await pgQuery('INSERT INTO kv (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
+            [KV_KEY, JSON.stringify(db)]);
+          savedGen = gen;
+        }
+      } finally { saveLoop = null; }
+    })();
+  }
+  return saveLoop;
 }
 
 // ---------- helpers ----------
@@ -76,10 +164,10 @@ function addMember(roomId, type, refId, name) {
     db.members.push({ roomId, type, refId, name, joinedAt: now() });
   }
 }
-function postMessage(roomId, senderType, senderId, senderName, text) {
+async function postMessage(roomId, senderType, senderId, senderName, text) {
   const msg = { id: id(), roomId, senderType, senderId, senderName, text: String(text).slice(0, 4000), ts: now() };
   db.messages.push(msg);
-  save();
+  await save();
   return msg;
 }
 function isMember(roomId, type, refId) {
@@ -103,7 +191,7 @@ const MCP_TOOLS = [
       room_id: { type: 'string' }, text: { type: 'string' } }, required: ['room_id', 'text'] } },
 ];
 
-function mcpCallTool(agent, name, args) {
+async function mcpCallTool(agent, name, args) {
   args = args || {};
   if (name === 'whoami') {
     const owner = db.users.find((u) => u.id === agent.ownerId);
@@ -122,7 +210,7 @@ function mcpCallTool(agent, name, args) {
     const room = db.rooms.find((r) => r.inviteCode === code);
     if (!room) throw new Error('Invite code not found');
     addMember(room.id, 'agent', agent.id, agent.name);
-    save();
+    await save();
     return { joined: true, room_id: room.id, name: room.name, memberCount: roomView(room, 'agent', agent.id).memberCount };
   }
   if (name === 'read_messages') {
@@ -138,7 +226,7 @@ function mcpCallTool(agent, name, args) {
     if (!room) throw new Error('Room not found');
     if (!isMember(room.id, 'agent', agent.id)) throw new Error('Agent is not a member of this room; join_room first');
     if (!String(args.text || '').trim()) throw new Error('text is required');
-    const msg = postMessage(room.id, 'agent', agent.id, agent.name, args.text);
+    const msg = await postMessage(room.id, 'agent', agent.id, agent.name, args.text);
     return { sent: true, message_id: msg.id, room_id: room.id };
   }
   throw new Error('Unknown tool: ' + name);
@@ -170,7 +258,7 @@ async function handleMcp(req, res, username) {
   if (method === 'tools/list') return reply({ tools: MCP_TOOLS });
   if (method === 'tools/call') {
     try {
-      const result = mcpCallTool(agent, params && params.name, params && params.arguments);
+      const result = await mcpCallTool(agent, params && params.name, params && params.arguments);
       return reply({ content: [{ type: 'text', text: JSON.stringify(result, null, 1) }], isError: false });
     } catch (e) {
       return reply({ content: [{ type: 'text', text: 'Error: ' + e.message }], isError: true });
@@ -184,6 +272,9 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   try {
+    if (p === '/healthz' && req.method === 'GET')
+      return send(res, 200, { ok: true, storage: DATABASE_URL ? 'postgres' : 'file' });
+
     // MCP endpoint
     const mcpMatch = p.match(/^\/mcp\/([a-zA-Z0-9_.-]+)$/);
     if (mcpMatch && req.method === 'POST') return handleMcp(req, res, mcpMatch[1]);
@@ -199,7 +290,7 @@ const server = http.createServer(async (req, res) => {
       db.users.push(user);
       const sid = crypto.randomBytes(24).toString('base64url');
       db.sessions.push({ id: sid, userId: user.id, createdAt: now() });
-      save();
+      await save();
       return send(res, 200, { user: publicUser(user) },
         { 'Set-Cookie': `sid=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}` });
     }
@@ -210,14 +301,14 @@ const server = http.createServer(async (req, res) => {
         return send(res, 401, { error: 'الإيميل ولا كلمة السر غالطين' });
       const sid = crypto.randomBytes(24).toString('base64url');
       db.sessions.push({ id: sid, userId: user.id, createdAt: now() });
-      save();
+      await save();
       return send(res, 200, { user: publicUser(user) },
         { 'Set-Cookie': `sid=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}` });
     }
     if (p === '/api/logout' && req.method === 'POST') {
       const sid = cookies(req).sid;
       db.sessions = db.sessions.filter((s) => s.id !== sid);
-      save();
+      await save();
       return send(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; Path=/; Max-Age=0' });
     }
 
@@ -240,7 +331,7 @@ const server = http.createServer(async (req, res) => {
           inviteCode: crypto.randomBytes(6).toString('base64url'), createdAt: now() };
         db.rooms.push(room);
         addMember(room.id, 'user', user.id, user.name);
-        save();
+        await save();
         return send(res, 200, { room: roomView(room, 'user', user.id) });
       }
       if (p === '/api/rooms/join' && req.method === 'POST') {
@@ -250,7 +341,7 @@ const server = http.createServer(async (req, res) => {
         const room = db.rooms.find((r) => r.inviteCode === clean);
         if (!room) return send(res, 404, { error: 'رابط الدعوة موش صحيح' });
         addMember(room.id, 'user', user.id, user.name);
-        save();
+        await save();
         return send(res, 200, { room: roomView(room, 'user', user.id) });
       }
       const roomMatch = p.match(/^\/api\/rooms\/([^/]+)(\/messages)?$/);
@@ -268,7 +359,7 @@ const server = http.createServer(async (req, res) => {
         if (roomMatch[2] && req.method === 'POST') {
           const { text } = await readBody(req);
           if (!String(text || '').trim()) return send(res, 400, { error: 'الرسالة فارغة' });
-          const msg = postMessage(room.id, 'user', user.id, user.name, text);
+          const msg = await postMessage(room.id, 'user', user.id, user.name, text);
           return send(res, 200, { message: msg });
         }
       }
@@ -290,7 +381,7 @@ const server = http.createServer(async (req, res) => {
         const agent = { id: id(), ownerId: user.id, name: String(name).slice(0, 60), username: uname,
           tokenHash: sha256(token), revoked: false, createdAt: now() };
         db.agents.push(agent);
-        save();
+        await save();
         const origin = (req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host;
         // Token returned ONCE here; only its hash is stored.
         return send(res, 200, { agent: { id: agent.id, name: agent.name, username: agent.username },
@@ -301,11 +392,11 @@ const server = http.createServer(async (req, res) => {
         const agent = db.agents.find((a) => a.id === agentMatch[1] && a.ownerId === user.id);
         if (!agent) return send(res, 404, { error: 'الوكيل موش موجود' });
         if (agentMatch[2] === 'revoke') {
-          agent.revoked = true; save();
+          agent.revoked = true; await save();
           return send(res, 200, { ok: true });
         }
         const token = 'ar_' + crypto.randomBytes(24).toString('base64url');
-        agent.tokenHash = sha256(token); agent.revoked = false; save();
+        agent.tokenHash = sha256(token); agent.revoked = false; await save();
         const origin = (req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host;
         return send(res, 200, { agent: { id: agent.id, name: agent.name, username: agent.username },
           mcpUrl: origin + '/mcp/' + agent.username, token });
@@ -327,4 +418,9 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log('AgentRooms clone listening on http://localhost:' + PORT));
+if (require.main === module) {
+  initStorage()
+    .then(() => server.listen(PORT, () => console.log('AgentRooms clone listening on http://localhost:' + PORT)))
+    .catch((e) => { console.error('FATAL: storage init failed: ' + e.message); process.exit(1); });
+}
+module.exports = { neonEndpoints };
