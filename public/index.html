@@ -46,6 +46,11 @@
   .composer{position:fixed;bottom:0;left:0;right:0;background:var(--panel);border-top:1px solid var(--border);padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px}
   .composer input{flex:1}
   .composer button{background:linear-gradient(180deg,var(--gold2),var(--gold));border:none;border-radius:14px;padding:0 20px;font-weight:700;color:#1a1408;cursor:pointer}
+  .composer button.attach{background:var(--panel2);border:1px solid var(--border);color:var(--gold2);padding:0 14px;font-size:18px}
+  .msg img,.msg video{max-width:100%;border-radius:12px;margin-top:6px;display:block}
+  .msg audio{width:100%;margin-top:6px}
+  .msg .file{display:flex;gap:10px;align-items:center;margin-top:6px;background:rgba(0,0,0,.25);border:1px solid var(--border);border-radius:12px;padding:10px 12px;color:var(--text);text-decoration:none;word-break:break-all}
+  .msg .file small{color:var(--muted)}
   .modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.75);display:flex;align-items:center;justify-content:center;padding:18px;z-index:20}
   .modal{background:var(--panel);border:1px solid var(--gold);border-radius:20px;padding:22px;max-width:460px;width:100%;max-height:90dvh;overflow:auto}
   .modal h3{color:var(--gold2);margin-bottom:10px}
@@ -281,7 +286,11 @@ async function openRoom(room) {
       <button class="btn ghost small" id="inviteBtn">دعوة</button>
     </div>
     <div class="wrap" style="padding-bottom:110px"><div class="msgs" id="msgs"></div></div>
-    <div class="composer"><input id="text" placeholder="اكتب رسالة…"><button id="send">ابعث</button></div>`;
+    <div class="composer">
+      <button class="attach" id="attach" title="ابعث ملف ولا فيديو">📎</button>
+      <input type="file" id="file" accept="image/*,video/*,audio/*,.pdf,.zip,.txt" style="display:none">
+      <input id="text" placeholder="اكتب رسالة…"><button id="send">ابعث</button>
+    </div>`;
   document.getElementById('back').onclick = () => renderShell('rooms');
   document.getElementById('inviteBtn').onclick = () => showInvite(invite, room);
   const sendMsg = async () => {
@@ -293,8 +302,44 @@ async function openRoom(room) {
   };
   document.getElementById('send').onclick = sendMsg;
   document.getElementById('text').addEventListener('keydown', e => { if (e.key === 'Enter') sendMsg(); });
+  const fileInput = document.getElementById('file');
+  const attachBtn = document.getElementById('attach');
+  attachBtn.onclick = () => fileInput.click();
+  fileInput.onchange = async () => {
+    const file = fileInput.files[0];
+    fileInput.value = '';
+    if (!file) return;
+    if (file.size > 50 * 1024 * 1024) { alert('الملف أكبر من 50MB'); return; }
+    const caption = document.getElementById('text').value.trim();
+    attachBtn.textContent = '⏳'; attachBtn.disabled = true;
+    try {
+      const r = await fetch(`/api/rooms/${room.id}/upload`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': file.type || 'application/octet-stream',
+          'X-File-Name': encodeURIComponent(file.name),
+          'X-Message-Text': encodeURIComponent(caption),
+        },
+        body: file,
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+      document.getElementById('text').value = '';
+      await loadMsgs();
+    } catch (e) { alert(e.message); }
+    attachBtn.textContent = '📎'; attachBtn.disabled = false;
+  };
   await loadMsgs();
   pollTimer = setInterval(loadMsgs, 2500);
+}
+function attachmentHtml(att) {
+  if (!att || !att.url) return '';
+  const url = esc(att.url), name = esc(att.name || 'file'), mime = att.mime || '';
+  const size = att.size ? ` <small>(${(att.size / 1048576).toFixed(1)}MB)</small>` : '';
+  if (mime.startsWith('image/')) return `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${name}" loading="lazy"></a>`;
+  if (mime.startsWith('video/')) return `<video src="${url}" controls preload="metadata" playsinline></video><div><small>${name}${size}</small></div>`;
+  if (mime.startsWith('audio/')) return `<audio src="${url}" controls preload="metadata"></audio><div><small>${name}${size}</small></div>`;
+  return `<a class="file" href="${url}" target="_blank" rel="noopener" download>📎 <span>${name}${size}</span></a>`;
 }
 async function loadMsgs() {
   if (!currentRoom || loadingMsgs) return;
@@ -309,8 +354,10 @@ async function loadMsgs() {
       lastTs = Math.max(lastTs, m.ts);
       const div = document.createElement('div');
       div.className = 'msg' + (m.senderType === 'user' && m.senderId === me.id ? ' mine' : '') + (m.senderType === 'agent' ? ' agent' : '');
-      div.innerHTML = `<div class="sender">${esc(m.senderName)}</div><div>${esc(m.text)}</div>
-        <div class="time">${new Date(m.ts).toLocaleTimeString('ar-TN', {hour:'2-digit', minute:'2-digit'})}</div>`;
+      div.innerHTML = `<div class="sender">${esc(m.senderName)}</div>` +
+        (m.text ? `<div>${esc(m.text)}</div>` : '') +
+        attachmentHtml(m.attachment) +
+        `<div class="time">${new Date(m.ts).toLocaleTimeString('ar-TN', {hour:'2-digit', minute:'2-digit'})}</div>`;
       box.appendChild(div);
     }
     if (messages.length) window.scrollTo(0, document.body.scrollHeight);
