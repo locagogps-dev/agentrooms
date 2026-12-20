@@ -99,8 +99,10 @@ let pgPool = null;
 function getPgPool() {
   if (!pgPool) {
     const { Pool } = require('pg');
+    const csUrl = new URL(DATABASE_URL);
+    csUrl.searchParams.delete('sslmode');
     pgPool = new Pool({
-      connectionString: DATABASE_URL,
+      connectionString: csUrl.toString(),
       ssl: DB_TARGET.ssl ? { rejectUnauthorized: false } : false,
       max: 2,
       connectionTimeoutMillis: 10000,
