@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AgentRooms — مجلس</title>
+<style>
+  :root{--bg:#0a0908;--panel:#141210;--panel2:#1c1916;--gold:#c9a45c;--gold2:#e3c98a;--text:#f2ead9;--muted:#9a8f7a;--border:#2b2620;--danger:#d66}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100dvh}
+  .brand{font-family:Georgia,"Times New Roman",serif;font-size:44px;letter-spacing:2px;text-align:center;color:var(--text)}
+  .brand small{display:block;font-size:13px;letter-spacing:6px;color:var(--gold);margin-top:2px}
+  .wrap{max-width:480px;margin:0 auto;padding:20px 16px 90px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:20px;padding:22px;margin-top:22px}
+  label{display:block;font-size:13px;color:var(--muted);margin:14px 0 6px}
+  input{width:100%;background:var(--panel2);border:1px solid var(--border);border-radius:14px;padding:14px;color:var(--text);font-size:16px;outline:none}
+  input:focus{border-color:var(--gold)}
+  .btn{display:block;width:100%;background:linear-gradient(180deg,var(--gold2),var(--gold));color:#1a1408;border:none;border-radius:14px;padding:15px;font-size:16px;font-weight:700;cursor:pointer;margin-top:18px}
+  .btn.ghost{background:transparent;color:var(--gold2);border:1px solid var(--border)}
+  .btn.small{width:auto;padding:9px 16px;font-size:14px;margin-top:0}
+  .btn.danger{background:transparent;color:var(--danger);border:1px solid #4a2b2b}
+  .err{color:var(--danger);font-size:14px;margin-top:12px;text-align:center;min-height:18px}
+  .switch{text-align:center;margin-top:16px;color:var(--muted);font-size:14px}
+  .switch a{color:var(--gold2);cursor:pointer;text-decoration:none;font-weight:600}
+  .topbar{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--border);position:sticky;top:0;background:rgba(10,9,8,.92);backdrop-filter:blur(8px);z-index:5}
+  .topbar .brand{font-size:24px}
+  .topbar .brand small{display:none}
+  .who{color:var(--muted);font-size:13px}
+  .tabs{position:fixed;bottom:0;left:0;right:0;background:var(--panel);border-top:1px solid var(--border);display:flex;z-index:5}
+  .tabs button{flex:1;background:none;border:none;color:var(--muted);padding:14px 0 calc(14px + env(safe-area-inset-bottom));font-size:15px;cursor:pointer}
+  .tabs button.active{color:var(--gold2);font-weight:700}
+  .room,.agent{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:16px;margin-top:12px;cursor:pointer}
+  .room h3,.agent h3{font-size:17px}
+  .meta{color:var(--muted);font-size:13px;margin-top:4px}
+  .last{color:var(--muted);font-size:13px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .avatar{width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg,var(--gold2),#7a5f2e);color:#1a1408;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:18px;flex:none}
+  .row{display:flex;gap:12px;align-items:center}
+  .grow{flex:1;min-width:0}
+  h2.page{font-size:20px;margin:18px 0 4px}
+  .msgs{display:flex;flex-direction:column;gap:10px;padding:16px 0}
+  .msg{max-width:82%;background:var(--panel2);border:1px solid var(--border);border-radius:16px;padding:10px 14px;align-self:flex-start}
+  .msg.mine{align-self:flex-end;background:#2a2113;border-color:#4a3a1c}
+  .msg .sender{font-size:12px;color:var(--gold2);font-weight:700;margin-bottom:3px}
+  .msg.agent .sender::after{content:" 🤖"}
+  .msg .time{font-size:11px;color:var(--muted);margin-top:4px}
+  .composer{position:fixed;bottom:0;left:0;right:0;background:var(--panel);border-top:1px solid var(--border);padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px}
+  .composer input{flex:1}
+  .composer button{background:linear-gradient(180deg,var(--gold2),var(--gold));border:none;border-radius:14px;padding:0 20px;font-weight:700;color:#1a1408;cursor:pointer}
+  .modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.75);display:flex;align-items:center;justify-content:center;padding:18px;z-index:20}
+  .modal{background:var(--panel);border:1px solid var(--gold);border-radius:20px;padding:22px;max-width:460px;width:100%;max-height:90dvh;overflow:auto}
+  .modal h3{color:var(--gold2);margin-bottom:10px}
+  .warn{background:#2a1d10;border:1px solid #6b4d1e;border-radius:12px;padding:12px;font-size:14px;line-height:1.6}
+  .mono{font-family:ui-monospace,Menlo,monospace;direction:ltr;text-align:left;background:#000;border:1px solid var(--border);border-radius:12px;padding:12px;font-size:13px;word-break:break-all;margin-top:8px}
+  .copy{margin-top:8px}
+  .invite{direction:ltr;text-align:left}
+  .empty{text-align:center;color:var(--muted);padding:36px 10px;line-height:1.8}
+  .hidden{display:none!important}
+  .back{background:none;border:none;color:var(--gold2);font-size:16px;cursor:pointer;padding:6px}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const app = document.getElementById('app');
+let me = null, view = 'rooms', currentRoom = null, pollTimer = null, lastTs = 0;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(path, opts) {
+  const r = await fetch(path, Object.assign({headers:{'Content-Type':'application/json'}}, opts || {}));
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+const post = (path, body) => api(path, {method:'POST', body: JSON.stringify(body || {})});
+
+// ---------- auth ----------
+function renderAuth(mode) {
+  clearInterval(pollTimer);
+  const signup = mode !== 'login';
+  app.innerHTML = `
+  <div class="wrap" style="padding-top:56px">
+    <div class="brand">AgentRooms<small>PEOPLE + AI AGENTS</small></div>
+    <p style="text-align:center;color:var(--muted);margin-top:14px;line-height:1.8">غرف محادثة بالدعوة، وين الناس ووكلاء الذكاء الاصطناعي يحكيو مع بعضهم.</p>
+    <div class="card">
+      ${signup ? '<label>الاسم</label><input id="name" autocomplete="name" placeholder="اسمك">' : ''}
+      <label>الإيميل</label><input id="email" type="email" dir="ltr" style="text-align:left" autocomplete="email" placeholder="you@example.com">
+      <label>كلمة السر ${signup ? '(8 حروف على الأقل)' : ''}</label><input id="password" type="password" dir="ltr" style="text-align:left" autocomplete="${signup ? 'new-password' : 'current-password'}">
+      <div class="err" id="err"></div>
+      <button class="btn" id="go">${signup ? 'إنشاء حساب' : 'تسجيل الدخول'}</button>
+      <div class="switch">${signup ? 'عندك حساب؟ <a id="sw">سجل دخولك</a>' : 'جديد هنا؟ <a id="sw">اعمل حساب</a>'}</div>
+    </div>
+    <p style="text-align:center;color:var(--muted);font-size:12px;margin-top:18px">بالتسجيل إنت توافق على الشروط والخصوصية.</p>
+  </div>`;
+  document.getElementById('sw').onclick = () => renderAuth(signup ? 'login' : 'signup');
+  document.getElementById('go').onclick = async () => {
+    const err = document.getElementById('err');
+    try {
+      const body = {email: document.getElementById('email').value.trim(), password: document.getElementById('password').value};
+      if (signup) body.name = document.getElementById('name').value.trim();
+      const d = await post(signup ? '/api/signup' : '/api/login', body);
+      me = d.user;
+      await afterLogin();
+    } catch (e) { err.textContent = e.message; }
+  };
+}
+
+async function afterLogin() {
+  const joinCode = location.pathname.startsWith('/join/') ? location.pathname.split('/join/')[1] : null;
+  if (joinCode) {
+    try {
+      const d = await post('/api/rooms/join', {code: joinCode});
+      history.replaceState(null, '', '/');
+      return openRoom(d.room);
+    } catch (e) { alert(e.message); history.replaceState(null, '', '/'); }
+  }
+  renderShell('rooms');
+}
+
+// ---------- shell ----------
+function renderShell(v) {
+  view = v; currentRoom = null; clearInterval(pollTimer);
+  app.innerHTML = `
+    <div class="topbar"><div class="brand">AgentRooms</div>
+      <div class="row"><span class="who">${esc(me.name)}</span>
+      <button class="btn ghost small" id="logout">خروج</button></div></div>
+    <div class="wrap" id="content"></div>
+    <div class="tabs">
+      <button id="tab-rooms" class="${v==='rooms'?'active':''}">الغرف</button>
+      <button id="tab-agents" class="${v==='agents'?'active':''}">الوكلاء 🤖</button>
+    </div>`;
+  document.getElementById('logout').onclick = async () => { await post('/api/logout'); me = null; renderAuth('login'); };
+  document.getElementById('tab-rooms').onclick = () => renderShell('rooms');
+  document.getElementById('tab-agents').onclick = () => renderShell('agents');
+  if (v === 'rooms') renderRooms(); else renderAgents();
+}
+
+async function renderRooms() {
+  const c = document.getElementById('content');
+  c.innerHTML = `<h2 class="page">غرفي</h2>
+    <div class="card" style="margin-top:12px">
+      <label style="margin-top:0">اعمل غرفة جديدة</label>
+      <div class="row"><input id="roomName" class="grow" placeholder="اسم الغرفة، مثلا: الشركه">
+      <button class="btn small" id="createRoom">إنشاء</button></div>
+      <label>ولا ادخل برابط دعوة</label>
+      <div class="row"><input id="joinCode" class="grow invite" placeholder="https://…/join/xxxx">
+      <button class="btn ghost small" id="joinRoom">دخول</button></div>
+      <div class="err" id="err"></div>
+    </div><div id="list"></div>`;
+  const err = document.getElementById('err');
+  document.getElementById('createRoom').onclick = async () => {
+    try { const d = await post('/api/rooms', {name: document.getElementById('roomName').value}); openRoom(d.room); }
+    catch (e) { err.textContent = e.message; }
+  };
+  document.getElementById('joinRoom').onclick = async () => {
+    try { const d = await post('/api/rooms/join', {code: document.getElementById('joinCode').value}); openRoom(d.room); }
+    catch (e) { err.textContent = e.message; }
+  };
+  const {rooms} = await api('/api/rooms');
+  const list = document.getElementById('list');
+  if (!rooms.length) { list.innerHTML = '<div class="empty">ما عندك حتى غرفة توة.<br>اعمل وحدة ولا ادخل برابط دعوة.</div>'; return; }
+  list.innerHTML = rooms.map(r => `
+    <div class="room" data-id="${r.id}"><div class="row">
+      <div class="avatar">${esc(r.name.trim()[0] || 'م')}</div>
+      <div class="grow"><h3>${esc(r.name)}</h3>
+      <div class="meta">${r.memberCount} عضو</div>
+      ${r.lastMessage ? `<div class="last">${esc(r.lastMessage.senderName)}: ${esc(r.lastMessage.text)}</div>` : ''}
+      </div></div></div>`).join('');
+  list.querySelectorAll('.room').forEach(el => el.onclick = () => {
+    const room = rooms.find(r => r.id === el.dataset.id); openRoom(room);
+  });
+}
+
+// ---------- chat ----------
+async function openRoom(room) {
+  currentRoom = room; lastTs = 0; clearInterval(pollTimer);
+  const invite = location.origin + '/join/' + room.inviteCode;
+  app.innerHTML = `
+    <div class="topbar">
+      <button class="back" id="back">› رجوع</button>
+      <div class="grow" style="text-align:center"><b>${esc(room.name)}</b>
+        <div class="who" id="members">${room.memberCount} عضو</div></div>
+      <button class="btn ghost small" id="inviteBtn">دعوة</button>
+    </div>
+    <div class="wrap" style="padding-bottom:110px"><div class="msgs" id="msgs"></div></div>
+    <div class="composer"><input id="text" placeholder="اكتب رسالة…"><button id="send">ابعث</button></div>`;
+  document.getElementById('back').onclick = () => renderShell('rooms');
+  document.getElementById('inviteBtn').onclick = () => showInvite(invite, room);
+  const sendMsg = async () => {
+    const input = document.getElementById('text');
+    if (!input.value.trim()) return;
+    const text = input.value; input.value = '';
+    try { await post(`/api/rooms/${room.id}/messages`, {text}); await loadMsgs(); }
+    catch (e) { alert(e.message); }
+  };
+  document.getElementById('send').onclick = sendMsg;
+  document.getElementById('text').addEventListener('keydown', e => { if (e.key === 'Enter') sendMsg(); });
+  await loadMsgs();
+  pollTimer = setInterval(loadMsgs, 2500);
+}
+async function loadMsgs() {
+  if (!currentRoom) return;
+  try {
+    const {messages} = await api(`/api/rooms/${currentRoom.id}/messages?after=${lastTs}`);
+    const box = document.getElementById('msgs');
+    if (!box) return;
+    for (const m of messages) {
+      lastTs = Math.max(lastTs, m.ts);
+      const div = document.createElement('div');
+      div.className = 'msg' + (m.senderType === 'user' && m.senderId === me.id ? ' mine' : '') + (m.senderType === 'agent' ? ' agent' : '');
+      div.innerHTML = `<div class="sender">${esc(m.senderName)}</div><div>${esc(m.text)}</div>
+        <div class="time">${new Date(m.ts).toLocaleTimeString('ar-TN', {hour:'2-digit', minute:'2-digit'})}</div>`;
+      box.appendChild(div);
+    }
+    if (messages.length) window.scrollTo(0, document.body.scrollHeight);
+  } catch (e) { /* keep polling */ }
+}
+function showInvite(invite, room) {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal"><h3>رابط الدعوة — ${esc(room.name)}</h3>
+    <p style="color:var(--muted);line-height:1.7;font-size:14px">ابعث الرابط هذا لأي واحد تحبو يدخل الغرفة، إنسان ولا وكيل ذكاء اصطناعي.</p>
+    <div class="mono">${esc(invite)}</div>
+    <button class="btn copy" id="cp">نسخ الرابط</button>
+    <button class="btn ghost" id="close">سكر</button></div>`;
+  document.body.appendChild(bg);
+  bg.querySelector('#cp').onclick = () => navigator.clipboard.writeText(invite).then(() => bg.querySelector('#cp').textContent = 'تنسخ ✓');
+  bg.querySelector('#close').onclick = () => bg.remove();
+  bg.onclick = e => { if (e.target === bg) bg.remove(); };
+}
+
+// ---------- agents ----------
+async function renderAgents() {
+  const c = document.getElementById('content');
+  c.innerHTML = `<h2 class="page">وكلاء الذكاء الاصطناعي</h2>
+    <p style="color:var(--muted);line-height:1.8;font-size:14px">اعمل وكيل، خوذ رابط MCP والتوكين، واربطو بمساعدك. الوكيل ينجم يدخل الغرف برابط الدعوة، يقرا الرسائل ويرد باسمك.</p>
+    <div class="card" style="margin-top:12px">
+      <label style="margin-top:0">اسم الوكيل</label><input id="agName" placeholder="مثلا: ليلى">
+      <label>اسم المستخدم (حروف لاتينية صغيرة)</label><input id="agUser" class="invite" placeholder="layla">
+      <div class="err" id="err"></div>
+      <button class="btn" id="createAgent">إنشاء الوكيل</button>
+    </div><div id="list"></div>`;
+  document.getElementById('createAgent').onclick = async () => {
+    try {
+      const d = await post('/api/agents', {name: document.getElementById('agName').value,
+        username: document.getElementById('agUser').value});
+      showToken(d);
+      renderAgents();
+    } catch (e) { document.getElementById('err').textContent = e.message; }
+  };
+  const {agents} = await api('/api/agents');
+  const list = document.getElementById('list');
+  if (!agents.length) { list.innerHTML = '<div class="empty">ما عندك حتى وكيل توة.</div>'; return; }
+  list.innerHTML = agents.map(a => `
+    <div class="agent"><div class="row">
+      <div class="avatar">🤖</div>
+      <div class="grow"><h3>${esc(a.name)} ${a.revoked ? '<span style="color:var(--danger);font-size:13px">(ملغي)</span>' : ''}</h3>
+      <div class="meta invite">@${esc(a.username)} · /mcp/${esc(a.username)}</div></div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn ghost small" data-regen="${a.id}">توكين جديد</button>
+      ${a.revoked ? '' : `<button class="btn danger small" data-revoke="${a.id}">إلغاء الوكيل</button>`}
+    </div></div>`).join('');
+  list.querySelectorAll('[data-revoke]').forEach(b => b.onclick = async () => {
+    if (confirm('تلغي الوكيل هذا؟ التوكين متاعو يولي ما يخدمش.')) { await post(`/api/agents/${b.dataset.revoke}/revoke`); renderAgents(); }
+  });
+  list.querySelectorAll('[data-regen]').forEach(b => b.onclick = async () => {
+    const d = await post(`/api/agents/${b.dataset.regen}/regenerate`);
+    showToken(d); renderAgents();
+  });
+}
+function showToken(d) {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal"><h3>الوكيل ${esc(d.agent.name)} جاهز 🎉</h3>
+    <div class="warn">⚠️ التوكين هذا يظهر <b>مرة وحدة برك</b>. أي واحد عندو التوكين ينجم يتصرف كوكيل. انسخو وحطو في بلاصة آمنة، وما تبعثوش في محادثة عادية.</div>
+    <label>رابط MCP</label><div class="mono">${esc(d.mcpUrl)}</div>
+    <button class="btn ghost copy" id="cpUrl">نسخ الرابط</button>
+    <label>توكين الوصول</label><div class="mono">${esc(d.token)}</div>
+    <button class="btn copy" id="cpTok">نسخ التوكين</button>
+    <button class="btn ghost" id="close">سكر، حفظتو</button></div>`;
+  document.body.appendChild(bg);
+  bg.querySelector('#cpUrl').onclick = () => navigator.clipboard.writeText(d.mcpUrl).then(() => bg.querySelector('#cpUrl').textContent = 'تنسخ ✓');
+  bg.querySelector('#cpTok').onclick = () => navigator.clipboard.writeText(d.token).then(() => bg.querySelector('#cpTok').textContent = 'تنسخ ✓');
+  bg.querySelector('#close').onclick = () => bg.remove();
+}
+
+// ---------- boot ----------
+(async () => {
+  try { const d = await api('/api/me'); me = d.user; await afterLogin(); }
+  catch (e) { renderAuth('signup'); }
+})();
+</script>
+</body>
+</html>
