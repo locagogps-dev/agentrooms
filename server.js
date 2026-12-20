@@ -17,13 +17,20 @@ const MAILJET_API_KEY = process.env.MAILJET_API_KEY || '';
 const MAILJET_SECRET_KEY = process.env.MAILJET_SECRET_KEY || '';
 const MAIL_FROM = process.env.MAIL_FROM || '';
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
+// File/video sharing: Supabase Storage (public bucket) when configured;
+// otherwise attachments fall back to base64 in the state DB (small files only).
+const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY || '';
+const FILES_BUCKET = 'agentrooms-files';
+const MAX_FILE_BYTES = 50 * 1024 * 1024; // Supabase free per-file limit
+const MAX_FALLBACK_BYTES = 12 * 1024 * 1024;
 const TEST_MODE = process.env.NODE_ENV === 'test';
 const DB_FILE = path.join(__dirname, 'data.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 // ---------- persistence ----------
 const DATABASE_URL = process.env.DATABASE_URL || '';
-let db = { users: [], sessions: [], rooms: [], members: [], messages: [], agents: [] };
+let db = { users: [], sessions: [], rooms: [], members: [], messages: [], agents: [], attachments: [] };
 try { db = Object.assign(db, JSON.parse(fs.readFileSync(DB_FILE, 'utf8'))); } catch (e) { /* fresh */ }
 
 // Decide how to reach Postgres from DATABASE_URL:
@@ -127,7 +134,7 @@ async function initPostgres() {
   const row = data.rows && data.rows[0];
   if (row) {
     const value = typeof row.value === 'string' ? JSON.parse(row.value) : row.value;
-    db = Object.assign({ users: [], sessions: [], rooms: [], members: [], messages: [], agents: [] }, value);
+    db = Object.assign({ users: [], sessions: [], rooms: [], members: [], messages: [], agents: [], attachments: [] }, value);
     console.log('Storage: ' + STORAGE_LABEL() + ', state loaded (' + db.users.length + ' users, ' + db.rooms.length + ' rooms, ' + db.agents.length + ' agents)');
   } else {
     // First boot on Postgres: seed from whatever data.json had (usually empty).
@@ -208,6 +215,55 @@ function readBody(req) {
     req.on('data', (c) => { data += c; if (data.length > 1e6) req.destroy(); });
     req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch (e) { resolve({}); } });
   });
+}
+function readRawBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) { reject(new Error('الملف كبير برشا')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+const ALLOWED_FILE_TYPES = /^(image|video|audio)\//;
+function fileTypeAllowed(mime, name) {
+  if (ALLOWED_FILE_TYPES.test(mime)) return true;
+  if (['application/pdf', 'application/zip', 'text/plain'].includes(mime)) return true;
+  return /\.(pdf|zip|txt|mp4|mov|webm|mp3|wav|png|jpe?g|gif|webp)$/i.test(name || '');
+}
+// Stores an uploaded file and returns attachment metadata for the message.
+// Supabase Storage when configured (permanent, public URL); otherwise base64
+// in the state DB served from /files/<id> (small files only).
+async function storeAttachment(roomId, name, mime, buffer) {
+  const safeName = String(name || 'file').replace(/[^\w.\- ]+/g, '_').slice(0, 120) || 'file';
+  const attId = id();
+  if (SUPABASE_URL && SUPABASE_SERVICE_KEY) {
+    const objectPath = roomId + '/' + attId + '-' + safeName;
+    const res = await fetch(SUPABASE_URL + '/storage/v1/object/' + FILES_BUCKET + '/' +
+      objectPath.split('/').map(encodeURIComponent).join('/'), {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + SUPABASE_SERVICE_KEY,
+        'Content-Type': mime || 'application/octet-stream',
+        'x-upsert': 'false',
+      },
+      body: buffer,
+      signal: AbortSignal.timeout(120000),
+    });
+    if (!res.ok) throw new Error('رفع الملف فشل (HTTP ' + res.status + ')');
+    return { id: attId, name: safeName, mime, size: buffer.length,
+      url: SUPABASE_URL + '/storage/v1/object/public/' + FILES_BUCKET + '/' +
+        objectPath.split('/').map(encodeURIComponent).join('/') };
+  }
+  if (buffer.length > MAX_FALLBACK_BYTES)
+    throw new Error('الملف أكبر من 12MB والتخزين الخارجي موش مهيأ بعد');
+  db.attachments.push({ id: attId, roomId, name: safeName, mime, size: buffer.length,
+    data: buffer.toString('base64'), ts: now() });
+  return { id: attId, name: safeName, mime, size: buffer.length, url: '/files/' + attId };
 }
 function cookies(req) {
   const out = {};
@@ -357,7 +413,8 @@ function roomView(room, forType, forId) {
     memberCount: members.length,
     members: members.map((m) => ({ type: m.type, id: m.refId, name: m.name })),
     joined: members.some((m) => m.type === forType && m.refId === forId),
-    lastMessage: last ? { text: last.text, senderName: last.senderName, ts: last.ts } : null,
+    lastMessage: last ? { text: last.text || (last.attachment ? '📎 ' + last.attachment.name : ''),
+      senderName: last.senderName, ts: last.ts } : null,
   };
 }
 function addMember(roomId, type, refId, name) {
@@ -365,8 +422,10 @@ function addMember(roomId, type, refId, name) {
     db.members.push({ roomId, type, refId, name, joinedAt: now() });
   }
 }
-async function postMessage(roomId, senderType, senderId, senderName, text) {
-  const msg = { id: id(), roomId, senderType, senderId, senderName, text: String(text).slice(0, 4000), ts: now() };
+async function postMessage(roomId, senderType, senderId, senderName, text, attachment) {
+  const msg = { id: id(), roomId, senderType, senderId, senderName,
+    text: String(text || '').slice(0, 4000), ts: now() };
+  if (attachment) msg.attachment = attachment;
   db.messages.push(msg);
   await save();
   return msg;
@@ -387,9 +446,12 @@ const MCP_TOOLS = [
     inputSchema: { type: 'object', properties: {
       room_id: { type: 'string' }, limit: { type: 'number', description: 'Max messages (default 50)' } },
       required: ['room_id'] } },
-  { name: 'send_message', description: 'Send a message to a joined room as this agent.',
+  { name: 'send_message', description: 'Send a message to a joined room as this agent. Optionally attach a file/video/image by public URL (attachment_url + attachment_name + attachment_mime).',
     inputSchema: { type: 'object', properties: {
-      room_id: { type: 'string' }, text: { type: 'string' } }, required: ['room_id', 'text'] } },
+      room_id: { type: 'string' }, text: { type: 'string' },
+      attachment_url: { type: 'string', description: 'Public https URL of a file/video/image to share in the room' },
+      attachment_name: { type: 'string' }, attachment_mime: { type: 'string' } },
+      required: ['room_id'] } },
 ];
 
 async function mcpCallTool(agent, name, args) {
@@ -420,14 +482,23 @@ async function mcpCallTool(agent, name, args) {
     if (!isMember(room.id, 'agent', agent.id)) throw new Error('Agent is not a member of this room; join_room first');
     const limit = Math.min(Math.max(parseInt(args.limit) || 50, 1), 200);
     return db.messages.filter((m) => m.roomId === room.id).slice(-limit)
-      .map((m) => ({ id: m.id, sender: m.senderName, senderType: m.senderType, text: m.text, ts: new Date(m.ts).toISOString() }));
+      .map((m) => ({ id: m.id, sender: m.senderName, senderType: m.senderType, text: m.text,
+        attachment: m.attachment || null, ts: new Date(m.ts).toISOString() }));
   }
   if (name === 'send_message') {
     const room = db.rooms.find((r) => r.id === args.room_id);
     if (!room) throw new Error('Room not found');
     if (!isMember(room.id, 'agent', agent.id)) throw new Error('Agent is not a member of this room; join_room first');
-    if (!String(args.text || '').trim()) throw new Error('text is required');
-    const msg = await postMessage(room.id, 'agent', agent.id, agent.name, args.text);
+    let attachment = null;
+    if (args.attachment_url) {
+      const url = String(args.attachment_url);
+      if (!/^https:\/\//.test(url)) throw new Error('attachment_url must be a public https URL');
+      attachment = { id: id(), name: String(args.attachment_name || 'file').slice(0, 120),
+        mime: String(args.attachment_mime || 'application/octet-stream').slice(0, 100),
+        size: 0, url };
+    }
+    if (!String(args.text || '').trim() && !attachment) throw new Error('text or attachment_url is required');
+    const msg = await postMessage(room.id, 'agent', agent.id, agent.name, args.text, attachment);
     return { sent: true, message_id: msg.id, room_id: room.id };
   }
   throw new Error('Unknown tool: ' + name);
@@ -490,6 +561,21 @@ const server = http.createServer(async (req, res) => {
         lastMessageAt: last ? new Date(last.ts).toISOString() : null,
         messageCount: msgs.length,
       });
+    }
+
+    // Fallback attachment download (files stored in the state DB)
+    const fileMatch = p.match(/^\/files\/([a-zA-Z0-9_-]+)$/);
+    if (fileMatch && req.method === 'GET') {
+      const att = (db.attachments || []).find((a) => a.id === fileMatch[1]);
+      if (!att) return send(res, 404, { error: 'الملف موش موجود' });
+      const buf = Buffer.from(att.data, 'base64');
+      res.writeHead(200, {
+        'Content-Type': att.mime || 'application/octet-stream',
+        'Content-Length': buf.length,
+        'Content-Disposition': 'inline; filename="' + att.name.replace(/"/g, '') + '"',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      });
+      return res.end(buf);
     }
 
     // MCP endpoint
@@ -657,6 +743,28 @@ const server = http.createServer(async (req, res) => {
         await save();
         return send(res, 200, { room: roomView(room, 'user', user.id) });
       }
+      // ---- file/video upload (raw body; name/text in encoded headers) ----
+      const uploadMatch = p.match(/^\/api\/rooms\/([^/]+)\/upload$/);
+      if (uploadMatch && req.method === 'POST') {
+        const room = db.rooms.find((r) => r.id === uploadMatch[1]);
+        if (!room) return send(res, 404, { error: 'الغرفة موش موجودة' });
+        if (!isMember(room.id, 'user', user.id)) return send(res, 403, { error: 'ماكش عضو في الغرفة هذي' });
+        const name = decodeURIComponent(req.headers['x-file-name'] || 'file');
+        const mime = String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
+        if (!fileTypeAllowed(mime, name))
+          return send(res, 400, { error: 'نوع الملف هذا موش مسموح؛ ابعث صورة، فيديو، صوت، PDF ولا ZIP' });
+        let buffer;
+        try { buffer = await readRawBody(req, MAX_FILE_BYTES); }
+        catch (e) { return send(res, 413, { error: 'الملف كبير برشا، الحد الأقصى 50MB' }); }
+        if (!buffer.length) return send(res, 400, { error: 'الملف فارغ' });
+        let attachment;
+        try { attachment = await storeAttachment(room.id, name, mime, buffer); }
+        catch (e) { return send(res, 502, { error: e.message }); }
+        const caption = decodeURIComponent(req.headers['x-message-text'] || '');
+        const msg = await postMessage(room.id, 'user', user.id, user.name, caption, attachment);
+        return send(res, 200, { message: msg });
+      }
+
       const roomMatch = p.match(/^\/api\/rooms\/([^/]+)(\/messages)?$/);
       if (roomMatch) {
         const room = db.rooms.find((r) => r.id === roomMatch[1]);
