@@ -62,7 +62,7 @@
 <div id="app"></div>
 <script>
 const app = document.getElementById('app');
-let me = null, view = 'rooms', currentRoom = null, pollTimer = null, lastTs = 0;
+let me = null, view = 'rooms', currentRoom = null, pollTimer = null, lastTs = 0, loadingMsgs = false, seenMsgIds = new Set();
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(path, opts) {
   const r = await fetch(path, Object.assign({headers:{'Content-Type':'application/json'}}, opts || {}));
@@ -171,7 +171,7 @@ async function renderRooms() {
 
 // ---------- chat ----------
 async function openRoom(room) {
-  currentRoom = room; lastTs = 0; clearInterval(pollTimer);
+  currentRoom = room; lastTs = 0; seenMsgIds = new Set(); clearInterval(pollTimer);
   const invite = location.origin + '/join/' + room.inviteCode;
   app.innerHTML = `
     <div class="topbar">
@@ -197,12 +197,15 @@ async function openRoom(room) {
   pollTimer = setInterval(loadMsgs, 2500);
 }
 async function loadMsgs() {
-  if (!currentRoom) return;
+  if (!currentRoom || loadingMsgs) return;
+  loadingMsgs = true;
   try {
     const {messages} = await api(`/api/rooms/${currentRoom.id}/messages?after=${lastTs}`);
     const box = document.getElementById('msgs');
     if (!box) return;
     for (const m of messages) {
+      if (seenMsgIds.has(m.id)) continue;
+      seenMsgIds.add(m.id);
       lastTs = Math.max(lastTs, m.ts);
       const div = document.createElement('div');
       div.className = 'msg' + (m.senderType === 'user' && m.senderId === me.id ? ' mine' : '') + (m.senderType === 'agent' ? ' agent' : '');
@@ -211,7 +214,7 @@ async function loadMsgs() {
       box.appendChild(div);
     }
     if (messages.length) window.scrollTo(0, document.body.scrollHeight);
-  } catch (e) { /* keep polling */ }
+  } catch (e) { /* keep polling */ } finally { loadingMsgs = false; }
 }
 function showInvite(invite, room) {
   const bg = document.createElement('div');
