@@ -116,4 +116,13 @@ curl -s -X POST "$BASE/api/login" -H 'Content-Type: application/json' \
   -d '{"email":"gava@test.tn","password":"newpassword456"}' | grep -q '"email":"gava@test.tn"'
 echo "new password login ok"
 
+echo "== 19. public activity fingerprint (no text/sender leaked) =="
+ACT=$(curl -s "$BASE/api/rooms/$ROOM_ID/activity")
+echo "$ACT"
+echo "$ACT" | grep -q '"lastMessageId"'
+echo "$ACT" | grep -q '"messageCount":2'
+! echo "$ACT" | grep -q 'سلام\|layla\|sender\|text'
+CODE_HTTP=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/rooms/nope/activity")
+echo "unknown room HTTP $CODE_HTTP"; [ "$CODE_HTTP" = "404" ]
+
 echo "ALL TESTS DONE"
