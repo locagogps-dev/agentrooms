@@ -125,4 +125,25 @@ echo "$ACT" | grep -q '"messageCount":2'
 CODE_HTTP=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/rooms/nope/activity")
 echo "unknown room HTTP $CODE_HTTP"; [ "$CODE_HTTP" = "404" ]
 
+echo "== 20. file upload + attachment message + download =="
+curl -s -c "$JAR" -X POST "$BASE/api/login" -H 'Content-Type: application/json' \
+  -d '{"email":"gava@test.tn","password":"newpassword456"}' > /dev/null
+printf 'hello agentrooms file' > /tmp/ar-test.txt
+UP=$(curl -s -b "$JAR" -X POST "$BASE/api/rooms/$ROOM_ID/upload" \
+  -H 'Content-Type: text/plain' -H 'X-File-Name: hello.txt' \
+  -H 'X-Message-Text: %D9%85%D9%84%D9%81%20%D8%AA%D9%8A%D8%B3%D8%AA' \
+  --data-binary @/tmp/ar-test.txt)
+echo "$UP"
+echo "$UP" | grep -q '"attachment"'
+echo "$UP" | grep -q '"name":"hello.txt"'
+FILE_URL=$(echo "$UP" | json_field ".message.attachment.url")
+curl -s "$BASE$FILE_URL" | grep -q 'hello agentrooms file'
+echo "download ok: $FILE_URL"
+CODE_HTTP=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST "$BASE/api/rooms/$ROOM_ID/upload" \
+  -H 'Content-Type: application/x-msdownload' -H 'X-File-Name: evil.exe' --data-binary @/tmp/ar-test.txt)
+echo "exe upload HTTP $CODE_HTTP"; [ "$CODE_HTTP" = "400" ]
+echo "== 21. MCP send_message with attachment_url =="
+mcp '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"send_message","arguments":{"room_id":"'"$ROOM_ID"'","text":"فيديو التيست","attachment_url":"https://example.com/video.mp4","attachment_name":"video.mp4","attachment_mime":"video/mp4"}}}' | grep -q 'sent'
+echo "mcp attachment ok"
+
 echo "ALL TESTS DONE"
