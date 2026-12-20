@@ -6,14 +6,39 @@ PORT=3199
 BASE="http://localhost:$PORT"
 JAR=$(mktemp)
 rm -f data.json
-PORT=$PORT node server.js > /tmp/agentrooms-test.log 2>&1 &
+NODE_ENV=test ADMIN_KEY=test-admin-key PORT=$PORT node server.js > /tmp/agentrooms-test.log 2>&1 &
 SRV=$!
 trap 'kill $SRV 2>/dev/null || true; rm -f "$JAR"' EXIT
 sleep 1
 
-echo "== 1. signup =="
-curl -s -c "$JAR" -X POST "$BASE/api/signup" -H 'Content-Type: application/json' \
-  -d '{"name":"Gava","email":"gava@test.tn","password":"password123"}'; echo
+json_field() { node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>console.log(JSON.parse(d)$1))"; }
+
+echo "== 1. signup (unverified, code emailed / dev-logged) =="
+SIGNUP=$(curl -s -X POST "$BASE/api/signup" -H 'Content-Type: application/json' \
+  -d '{"name":"Gava","email":"gava@test.tn","password":"password123"}')
+echo "$SIGNUP"
+echo "$SIGNUP" | grep -q '"needsVerification":true'
+
+echo "== 1b. login blocked until verified =="
+CODE_HTTP=$(curl -s -o /tmp/ar-login.json -w '%{http_code}' -X POST "$BASE/api/login" \
+  -H 'Content-Type: application/json' -d '{"email":"gava@test.tn","password":"password123"}')
+cat /tmp/ar-login.json; echo " (HTTP $CODE_HTTP)"
+[ "$CODE_HTTP" = "403" ]
+grep -q '"needsVerification":true' /tmp/ar-login.json
+
+echo "== 1c. wrong verification code rejected =="
+VCODE=$(curl -s "$BASE/api/test/last-code?email=gava@test.tn&purpose=verify" | json_field ".code")
+WRONG=000000; [ "$VCODE" = "$WRONG" ] && WRONG=111111
+CODE_HTTP=$(curl -s -o /tmp/ar-verify.json -w '%{http_code}' -X POST "$BASE/api/verify" \
+  -H 'Content-Type: application/json' -d "{\"email\":\"gava@test.tn\",\"code\":\"$WRONG\"}")
+cat /tmp/ar-verify.json; echo " (HTTP $CODE_HTTP)"
+[ "$CODE_HTTP" = "400" ]
+
+echo "== 1d. correct code verifies + session =="
+curl -s -c "$JAR" -X POST "$BASE/api/verify" -H 'Content-Type: application/json' \
+  -d "{\"email\":\"gava@test.tn\",\"code\":\"$VCODE\"}" | grep -q '"verified":true'
+echo "verified ok"
+curl -s -b "$JAR" "$BASE/api/me"; echo
 
 echo "== 2. create room =="
 ROOM=$(curl -s -b "$JAR" -X POST "$BASE/api/rooms" -H 'Content-Type: application/json' -d '{"name":"الشركه"}')
@@ -58,4 +83,37 @@ curl -s -o /dev/null -w "HTTP %{http_code}\n" -X POST "$BASE/mcp/layla" -H 'Cont
 echo "== 14. SPA served =="
 curl -s -o /dev/null -w "GET / -> HTTP %{http_code}\n" "$BASE/"
 curl -s -o /dev/null -w "GET /join/$INVITE -> HTTP %{http_code}\n" "$BASE/join/$INVITE"
+echo "== 15. admin overview rejected without key =="
+CODE_HTTP=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/admin/overview")
+echo "HTTP $CODE_HTTP"; [ "$CODE_HTTP" = "401" ]
+
+echo "== 16. admin overview with key (no hashes leaked) =="
+ADMIN=$(curl -s "$BASE/api/admin/overview" -H 'x-admin-key: test-admin-key')
+echo "$ADMIN"
+echo "$ADMIN" | grep -q 'gava@test.tn'
+echo "$ADMIN" | grep -q '"verified":true'
+! echo "$ADMIN" | grep -qi 'pass\|tokenHash\|verification\|passwordReset'
+curl -s -o /dev/null -w "GET /admin -> HTTP %{http_code}\n" "$BASE/admin"
+
+echo "== 17. forgot password (generic response, even for unknown email) =="
+curl -s -X POST "$BASE/api/forgot" -H 'Content-Type: application/json' \
+  -d '{"email":"gava@test.tn"}'; echo
+curl -s -X POST "$BASE/api/forgot" -H 'Content-Type: application/json' \
+  -d '{"email":"nobody@test.tn"}' | grep -q '"ok":true'
+echo "generic ok"
+
+echo "== 18. reset with emailed code, old password dies, sessions invalidated =="
+RCODE=$(curl -s "$BASE/api/test/last-code?email=gava@test.tn&purpose=reset" | json_field ".code")
+curl -s -X POST "$BASE/api/reset" -H 'Content-Type: application/json' \
+  -d "{\"email\":\"gava@test.tn\",\"code\":\"$RCODE\",\"newPassword\":\"newpassword456\"}" | grep -q '"ok":true'
+echo "reset ok"
+CODE_HTTP=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" "$BASE/api/me")
+echo "old session HTTP $CODE_HTTP"; [ "$CODE_HTTP" = "401" ]
+CODE_HTTP=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/login" \
+  -H 'Content-Type: application/json' -d '{"email":"gava@test.tn","password":"password123"}')
+echo "old password HTTP $CODE_HTTP"; [ "$CODE_HTTP" = "401" ]
+curl -s -X POST "$BASE/api/login" -H 'Content-Type: application/json' \
+  -d '{"email":"gava@test.tn","password":"newpassword456"}' | grep -q '"email":"gava@test.tn"'
+echo "new password login ok"
+
 echo "ALL TESTS DONE"
