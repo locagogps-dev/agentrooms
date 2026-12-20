@@ -23,7 +23,7 @@
   h2{font-size:19px;color:var(--gold2);margin:26px 0 10px}
   .tablewrap{overflow-x:auto;border:1px solid var(--border);border-radius:16px;background:var(--panel)}
   table{width:100%;border-collapse:collapse;font-size:14px;min-width:520px}
-  th,td{padding:11px 12px;text-align:right;border-bottom:1px solid var(--border);vertical-align:middle}
+  th,td{padding:11px 12px;text-align:start;border-bottom:1px solid var(--border);vertical-align:middle}
   th{color:var(--muted);font-size:12px;font-weight:600}
   tr:last-child td{border-bottom:none}
   .ltr{direction:ltr;text-align:left;unicode-bidi:embed}
@@ -32,34 +32,123 @@
   .badge.no{color:var(--danger);border-color:#4a2b2b}
   .muted{color:var(--muted);font-size:13px;line-height:1.8}
   .toprow{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:18px}
+  .lang-toggle{position:fixed;bottom:calc(20px + env(safe-area-inset-bottom));inset-inline-end:12px;z-index:30;background:var(--panel2);border:1px solid var(--gold);color:var(--gold2);border-radius:999px;padding:8px 16px;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.5)}
 </style>
 </head>
 <body>
 <div class="wrap" id="app"></div>
+<button class="lang-toggle" id="langToggle" type="button">Français</button>
 <script>
 const app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const fmtDate = ts => ts ? new Date(ts).toLocaleString('ar-TN', {dateStyle:'medium', timeStyle:'short'}) : '—';
+
+// ---------- i18n (Arabic / French) ----------
+let lang = localStorage.getItem('agentrooms-lang') === 'fr' ? 'fr' : 'ar';
+let rerender = null;
+const T = {
+  ar: {
+    title: 'AgentRooms — الإدارة',
+    brandSub: 'ADMIN · الإدارة',
+    keyIntro: 'الصفحة هذي للمالك برك. حط مفتاح الإدارة باش تشوف الحسابات والغرف والوكلاء، وتبعث كود إعادة تعيين لأي متابع نسى حسابو.',
+    adminKey: 'مفتاح الإدارة',
+    enter: 'دخول',
+    secretsNote: 'كلمات السر والتوكينات مشفرة، ما تظهرش هنا وحتى الإدارة ما تنجمش تقراها.',
+    refresh: 'تحديث', lock: 'قفل',
+    accounts: '👥 الحسابات', rooms: '💬 الغرف', agents: '🤖 الوكلاء',
+    name: 'الاسم', email: 'الإيميل', verifiedQ: 'مفعّل؟', createdAt: 'تاريخ الإنشاء',
+    verifiedYes: 'مفعّل ✓', verifiedNo: 'مازال ✗',
+    sendReset: 'إرسال كود إعادة تعيين',
+    noAccounts: 'ما فماش حسابات توة.',
+    room: 'الغرفة', members: 'الأعضاء', noRooms: 'ما فماش غرف توة.',
+    agent: 'الوكيل', username: 'اسم المستخدم', ownerEmail: 'إيميل المالك', status: 'الحالة',
+    revoked: 'ملغي', active: 'يخدم', noAgents: 'ما فماش وكلاء توة.',
+  },
+  fr: {
+    title: 'AgentRooms — Administration',
+    brandSub: 'ADMIN · ADMINISTRATION',
+    keyIntro: 'Cette page est réservée au propriétaire. Saisissez la clé d’administration pour voir les comptes, les salons et les agents, et envoyer un code de réinitialisation à tout abonné ayant oublié son compte.',
+    adminKey: 'Clé d’administration',
+    enter: 'Entrer',
+    secretsNote: 'Les mots de passe et les jetons sont chiffrés : ils ne s’affichent pas ici et même l’administration ne peut pas les lire.',
+    refresh: 'Actualiser', lock: 'Verrouiller',
+    accounts: '👥 Comptes', rooms: '💬 Salons', agents: '🤖 Agents',
+    name: 'Nom', email: 'E-mail', verifiedQ: 'Activé ?', createdAt: 'Date de création',
+    verifiedYes: 'Activé ✓', verifiedNo: 'Pas encore ✗',
+    sendReset: 'Envoyer un code de réinitialisation',
+    noAccounts: 'Aucun compte pour le moment.',
+    room: 'Salon', members: 'Membres', noRooms: 'Aucun salon pour le moment.',
+    agent: 'Agent', username: 'Nom d’utilisateur', ownerEmail: 'E-mail du propriétaire', status: 'Statut',
+    revoked: 'Révoqué', active: 'Actif', noAgents: 'Aucun agent pour le moment.',
+  },
+};
+const t = key => (T[lang] && T[lang][key]) || T.ar[key] || key;
+const countsLabel = d => lang === 'fr'
+  ? `${d.users.length} compte${d.users.length > 1 ? 's' : ''} · ${d.rooms.length} salon${d.rooms.length > 1 ? 's' : ''} · ${d.agents.length} agent${d.agents.length > 1 ? 's' : ''}`
+  : `${d.users.length} حساب · ${d.rooms.length} غرفة · ${d.agents.length} وكيل`;
+
+// Server messages are Arabic; translate the known ones client-side.
+const SERVER_FR = {
+  'صفحة الإدارة موش مفعّلة': 'La page d’administration n’est pas activée',
+  'مفتاح الإدارة غالط': 'Clé d’administration incorrecte',
+  'المستخدم موش موجود': 'Utilisateur introuvable',
+  'تبعث كود إعادة التعيين لإيميل المستخدم': 'Code de réinitialisation envoyé à l’e-mail de l’utilisateur',
+  'تعمل الكود أما الإيميل ما تبعثش (إعدادات Brevo ناقصة)': 'Le code a été créé mais l’e-mail n’a pas été envoyé (configuration Brevo manquante)',
+  'سجل دخولك أولا': 'Connectez-vous d’abord',
+};
+const SERVER_AR = Object.fromEntries(Object.entries(SERVER_FR).map(([ar, fr]) => [fr, ar]));
+function trServer(s) {
+  if (typeof s !== 'string' || !s) return s;
+  if (lang === 'fr') {
+    if (SERVER_FR[s]) return SERVER_FR[s];
+    if (s.startsWith('خطأ في الخادم: ')) return 'Erreur du serveur : ' + s.slice('خطأ في الخادم: '.length);
+    return s;
+  }
+  if (SERVER_AR[s]) return SERVER_AR[s];
+  if (s.startsWith('Erreur du serveur : ')) return 'خطأ في الخادم: ' + s.slice('Erreur du serveur : '.length);
+  return s;
+}
+
+function applyLang() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === 'fr' ? 'ltr' : 'rtl';
+  document.title = t('title');
+  document.getElementById('langToggle').textContent = lang === 'fr' ? 'العربية' : 'Français';
+}
+document.getElementById('langToggle').onclick = () => {
+  const saved = {};
+  document.querySelectorAll('input[id]').forEach(i => { saved[i.id] = i.value; });
+  lang = lang === 'fr' ? 'ar' : 'fr';
+  localStorage.setItem('agentrooms-lang', lang);
+  applyLang();
+  if (rerender) rerender();
+  Object.entries(saved).forEach(([id, v]) => { const el = document.getElementById(id); if (el) el.value = v; });
+};
+applyLang();
+
+const fmtDate = ts => ts ? new Date(ts).toLocaleString(lang === 'fr' ? 'fr-FR' : 'ar-TN', {dateStyle:'medium', timeStyle:'short'}) : '—';
 let adminKey = sessionStorage.getItem('agentrooms-admin-key') || '';
 
 async function adminApi(path, opts) {
   const r = await fetch(path, Object.assign(
     {headers:{'Content-Type':'application/json','x-admin-key':adminKey}}, opts || {}));
   const data = await r.json().catch(() => ({}));
+  if (typeof data.error === 'string') data.error = trServer(data.error);
+  if (typeof data.message === 'string') data.message = trServer(data.message);
   if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
   return data;
 }
 
 function renderKey(errMsg) {
+  rerender = () => renderKey(errMsg);
   app.innerHTML = `
-    <div style="padding-top:40px"><div class="brand">AgentRooms<small>ADMIN · الإدارة</small></div></div>
+    <div style="padding-top:40px"><div class="brand">AgentRooms<small>${t('brandSub')}</small></div></div>
     <div class="card">
-      <p class="muted" style="text-align:center">الصفحة هذي للمالك برك. حط مفتاح الإدارة باش تشوف الحسابات والغرف والوكلاء، وتبعث كود إعادة تعيين لأي متابع نسى حسابو.</p>
-      <label>مفتاح الإدارة</label>
+      <p class="muted" style="text-align:center">${t('keyIntro')}</p>
+      <label>${t('adminKey')}</label>
       <input id="key" type="password" dir="ltr" style="text-align:left" autocomplete="off" placeholder="ADMIN_KEY">
-      <div class="err" id="err">${esc(errMsg || '')}</div>
-      <button class="btn" id="go">دخول</button>
-      <p class="muted" style="text-align:center;margin-top:14px">كلمات السر والتوكينات مشفرة، ما تظهرش هنا وحتى الإدارة ما تنجمش تقراها.</p>
+      <div class="err" id="err">${esc(errMsg ? trServer(errMsg) : '')}</div>
+      <button class="btn" id="go">${t('enter')}</button>
+      <p class="muted" style="text-align:center;margin-top:14px">${t('secretsNote')}</p>
     </div>`;
   document.getElementById('go').onclick = async () => {
     adminKey = document.getElementById('key').value.trim();
@@ -75,45 +164,46 @@ function renderKey(errMsg) {
 }
 
 function renderOverview(d) {
+  rerender = () => renderOverview(d);
   app.innerHTML = `
-    <div class="brand" style="font-size:28px">AgentRooms<small>ADMIN · الإدارة</small></div>
+    <div class="brand" style="font-size:28px">AgentRooms<small>${t('brandSub')}</small></div>
     <div class="toprow">
-      <span class="muted">${d.users.length} حساب · ${d.rooms.length} غرفة · ${d.agents.length} وكيل</span>
+      <span class="muted">${countsLabel(d)}</span>
       <span>
-        <button class="btn ghost small" id="refresh">تحديث</button>
-        <button class="btn ghost small" id="lock">قفل</button>
+        <button class="btn ghost small" id="refresh">${t('refresh')}</button>
+        <button class="btn ghost small" id="lock">${t('lock')}</button>
       </span>
     </div>
     <div class="ok" id="msg"></div>
 
-    <h2>👥 الحسابات</h2>
+    <h2>${t('accounts')}</h2>
     <div class="tablewrap"><table>
-      <tr><th>الاسم</th><th>الإيميل</th><th>مفعّل؟</th><th>تاريخ الإنشاء</th><th></th></tr>
+      <tr><th>${t('name')}</th><th>${t('email')}</th><th>${t('verifiedQ')}</th><th>${t('createdAt')}</th><th></th></tr>
       ${d.users.map(u => `<tr>
         <td>${esc(u.name)}</td>
         <td class="ltr">${esc(u.email)}</td>
-        <td><span class="badge ${u.verified ? 'yes' : 'no'}">${u.verified ? 'مفعّل ✓' : 'مازال ✗'}</span></td>
+        <td><span class="badge ${u.verified ? 'yes' : 'no'}">${u.verified ? t('verifiedYes') : t('verifiedNo')}</span></td>
         <td>${fmtDate(u.createdAt)}</td>
-        <td><button class="btn ghost small" data-reset="${esc(u.id)}">إرسال كود إعادة تعيين</button></td>
-      </tr>`).join('') || '<tr><td colspan="5" class="muted">ما فماش حسابات توة.</td></tr>'}
+        <td><button class="btn ghost small" data-reset="${esc(u.id)}">${t('sendReset')}</button></td>
+      </tr>`).join('') || `<tr><td colspan="5" class="muted">${t('noAccounts')}</td></tr>`}
     </table></div>
 
-    <h2>💬 الغرف</h2>
+    <h2>${t('rooms')}</h2>
     <div class="tablewrap"><table>
-      <tr><th>الغرفة</th><th>الأعضاء</th><th>تاريخ الإنشاء</th></tr>
+      <tr><th>${t('room')}</th><th>${t('members')}</th><th>${t('createdAt')}</th></tr>
       ${d.rooms.map(r => `<tr><td>${esc(r.name)}</td><td>${r.memberCount}</td><td>${fmtDate(r.createdAt)}</td></tr>`).join('')
-        || '<tr><td colspan="3" class="muted">ما فماش غرف توة.</td></tr>'}
+        || `<tr><td colspan="3" class="muted">${t('noRooms')}</td></tr>`}
     </table></div>
 
-    <h2>🤖 الوكلاء</h2>
+    <h2>${t('agents')}</h2>
     <div class="tablewrap"><table>
-      <tr><th>الوكيل</th><th>اسم المستخدم</th><th>إيميل المالك</th><th>الحالة</th></tr>
+      <tr><th>${t('agent')}</th><th>${t('username')}</th><th>${t('ownerEmail')}</th><th>${t('status')}</th></tr>
       ${d.agents.map(a => `<tr>
         <td>${esc(a.name)}</td>
         <td class="ltr">@${esc(a.username)}</td>
         <td class="ltr">${esc(a.ownerEmail || '—')}</td>
-        <td><span class="badge ${a.revoked ? 'no' : 'yes'}">${a.revoked ? 'ملغي' : 'يخدم'}</span></td>
-      </tr>`).join('') || '<tr><td colspan="4" class="muted">ما فماش وكلاء توة.</td></tr>'}
+        <td><span class="badge ${a.revoked ? 'no' : 'yes'}">${a.revoked ? t('revoked') : t('active')}</span></td>
+      </tr>`).join('') || `<tr><td colspan="4" class="muted">${t('noAgents')}</td></tr>`}
     </table></div>`;
 
   document.getElementById('refresh').onclick = async () => {
