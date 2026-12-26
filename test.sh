@@ -142,9 +142,21 @@ echo "download ok: $FILE_URL"
 CODE_HTTP=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST "$BASE/api/rooms/$ROOM_ID/upload" \
   -H 'Content-Type: application/x-msdownload' -H 'X-File-Name: evil.exe' --data-binary @/tmp/ar-test.txt)
 echo "exe upload HTTP $CODE_HTTP"; [ "$CODE_HTTP" = "400" ]
-echo "== 21. MCP send_message with attachment_url =="
-mcp '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"send_message","arguments":{"room_id":"'"$ROOM_ID"'","text":"فيديو التيست","attachment_url":"https://example.com/video.mp4","attachment_name":"video.mp4","attachment_mime":"video/mp4"}}}' | grep -q 'sent'
-echo "mcp attachment ok"
+echo "== 21. MCP send_message with attachment_url (re-hosted; broken link rejected) =="
+node -e "
+const http=require('http');
+const srv=http.createServer((req,res)=>{
+  if(req.url==='/video.mp4'){res.writeHead(200,{'Content-Type':'video/mp4'});res.end(Buffer.from('fake-mp4-bytes'));}
+  else{res.writeHead(403,{'Content-Type':'application/json'});res.end('{\"error\":\"forbidden\"}');}
+});
+srv.listen(3298,'127.0.0.1');
+setTimeout(()=>process.exit(0),20000);
+" &
+sleep 1
+ATT=$(mcp '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"send_message","arguments":{"room_id":"'"$ROOM_ID"'","text":"فيديو التيست","attachment_url":"http://127.0.0.1:3298/video.mp4","attachment_name":"video.mp4","attachment_mime":"video/mp4"}}}')
+echo "$ATT" | grep -q 'sent'
+mcp '{"jsonrpc":"2.0","id":91,"method":"tools/call","params":{"name":"send_message","arguments":{"room_id":"'"$ROOM_ID"'","text":"رابط مكسّر","attachment_url":"http://127.0.0.1:3298/private.mp4","attachment_name":"private.mp4","attachment_mime":"video/mp4"}}}' | grep -q 'not publicly accessible'
+echo "mcp attachment re-host + broken-link rejection ok"
 
 echo "== 22. long-poll wait (stale after = immediate, fresh after = timeout) =="
 LAST_ID=$(curl -s "$BASE/api/rooms/$ROOM_ID/activity" | json_field ".lastMessageId")
