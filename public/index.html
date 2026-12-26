@@ -61,6 +61,23 @@
   .empty{text-align:center;color:var(--muted);padding:36px 10px;line-height:1.8}
   .hidden{display:none!important}
   .back{background:none;border:none;color:var(--gold2);font-size:16px;cursor:pointer;padding:6px}
+  .composer-wrap{position:fixed;bottom:0;left:0;right:0;z-index:6}
+  .composer-wrap .composer{position:static}
+  .typing{background:var(--panel);color:var(--muted);font-size:13px;padding:6px 16px 0}
+  .reply-bar{display:flex;gap:10px;align-items:center;background:var(--panel2);border-top:1px solid var(--gold);padding:8px 14px;font-size:13px}
+  .reply-bar .grow{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .reply-bar b{color:var(--gold2)}
+  .reply-bar button{background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer;padding:2px 6px}
+  .msg .quote{background:rgba(0,0,0,.3);border-inline-start:3px solid var(--gold);border-radius:8px;padding:6px 10px;margin-bottom:6px;font-size:13px;color:var(--muted);cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .msg .quote b{color:var(--gold2)}
+  .msg.deleted{opacity:.65;font-style:italic;color:var(--muted)}
+  .msg.flash{outline:2px solid var(--gold);transition:outline .3s}
+  .msg .actions{display:flex;gap:2px;margin-top:6px}
+  .msg .actions button{background:none;border:none;cursor:pointer;font-size:15px;padding:3px 7px;border-radius:8px;opacity:.75}
+  .msg .actions button:hover{opacity:1;background:rgba(255,255,255,.06)}
+  .msg .reactions{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+  .msg .reactions .chip{background:rgba(0,0,0,.35);border:1px solid var(--border);border-radius:999px;padding:2px 9px;font-size:13px;cursor:pointer}
+  .msg .reactions .chip.mine{border-color:var(--gold);background:#2a2113}
   .lang-toggle{position:fixed;bottom:calc(84px + env(safe-area-inset-bottom));inset-inline-end:12px;z-index:30;background:var(--panel2);border:1px solid var(--gold);color:var(--gold2);border-radius:999px;padding:8px 16px;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.5)}
 </style>
 </head>
@@ -70,6 +87,7 @@
 <script>
 const app = document.getElementById('app');
 let me = null, view = 'rooms', currentRoom = null, pollTimer = null, lastTs = 0, loadingMsgs = false, seenMsgIds = new Set();
+let replyTo = null, msgEls = new Map(), lastTypingSent = 0;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 // ---------- i18n (Arabic / French) ----------
@@ -129,6 +147,10 @@ const T = {
     mcpLink: 'رابط MCP', copyMcpLink: 'نسخ الرابط',
     accessToken: 'توكين الوصول', copyToken: 'نسخ التوكين',
     closeSaved: 'سكر، حفظتو',
+    reply: 'رد', replyingTo: 'ترد على', cancelReply: 'إلغاء الرد',
+    deletedMessage: '🚫 تم حذف الرسالة',
+    deleteMessage: 'حذف رسالتك', deleteConfirm: 'تحذف الرسالة هذي؟',
+    typingNow: 'يكتب الآن…',
   },
   fr: {
     title: 'AgentRooms — Salons',
@@ -182,6 +204,10 @@ const T = {
     mcpLink: 'Lien MCP', copyMcpLink: 'Copier le lien',
     accessToken: 'Jeton d’accès', copyToken: 'Copier le jeton',
     closeSaved: 'Fermer, je l’ai enregistré',
+    reply: 'Répondre', replyingTo: 'Réponse à', cancelReply: 'Annuler la réponse',
+    deletedMessage: '🚫 Message supprimé',
+    deleteMessage: 'Supprimer votre message', deleteConfirm: 'Supprimer ce message ?',
+    typingNow: 'écrit…',
   },
 };
 const t = key => (T[lang] && T[lang][key]) || T.ar[key] || key;
@@ -227,6 +253,9 @@ const SERVER_FR = {
   'اسم المستخدم هذا مستعمل، اختار واحد آخر': 'Ce nom d’utilisateur est déjà pris, choisissez-en un autre',
   'الوكيل موش موجود': 'Agent introuvable',
   'حسابك مفعّل، سجل دخولك.': 'Votre compte est activé, connectez-vous.',
+  'الرسالة موش موجودة': 'Message introuvable',
+  'تنجم تحذف رسائلك برك': 'Vous ne pouvez supprimer que vos propres messages',
+  'تفاعل موش مسموح': 'Réaction non autorisée',
 };
 const SERVER_AR = Object.fromEntries(Object.entries(SERVER_FR).map(([ar, fr]) => [fr, ar]));
 function trServer(s) {
@@ -480,7 +509,7 @@ async function renderRooms() {
 
 // ---------- chat ----------
 async function openRoom(room) {
-  currentRoom = room; lastTs = 0; seenMsgIds = new Set(); clearInterval(pollTimer);
+  currentRoom = room; lastTs = 0; seenMsgIds = new Set(); replyTo = null; msgEls = new Map(); clearInterval(pollTimer);
   rerender = () => openRoom(room);
   const invite = location.origin + '/join/' + room.inviteCode;
   app.innerHTML = `
@@ -491,10 +520,14 @@ async function openRoom(room) {
       <button class="btn ghost small" id="inviteBtn">${t('invite')}</button>
     </div>
     <div class="wrap" style="padding-bottom:110px"><div class="msgs" id="msgs"></div></div>
-    <div class="composer">
-      <button class="attach" id="attach" title="${t('attachTitle')}">📎</button>
-      <input type="file" id="file" accept="image/*,video/*,audio/*,.pdf,.zip,.txt" style="display:none">
-      <input id="text" placeholder="${t('writeMessage')}"><button id="send">${t('send')}</button>
+    <div class="composer-wrap">
+      <div class="typing hidden" id="typing"></div>
+      <div class="reply-bar hidden" id="replyBar"></div>
+      <div class="composer">
+        <button class="attach" id="attach" title="${t('attachTitle')}">📎</button>
+        <input type="file" id="file" accept="image/*,video/*,audio/*,.pdf,.zip,.txt" style="display:none">
+        <input id="text" placeholder="${t('writeMessage')}"><button id="send">${t('send')}</button>
+      </div>
     </div>`;
   document.getElementById('back').onclick = () => renderShell('rooms');
   document.getElementById('inviteBtn').onclick = () => showInvite(invite, room);
@@ -502,11 +535,29 @@ async function openRoom(room) {
     const input = document.getElementById('text');
     if (!input.value.trim()) return;
     const text = input.value; input.value = '';
-    try { await post(`/api/rooms/${room.id}/messages`, {text}); await loadMsgs(); }
+    const replyToId = replyTo ? replyTo.id : undefined;
+    clearReply();
+    try { await post(`/api/rooms/${room.id}/messages`, {text, replyToId}); await loadMsgs(); }
     catch (e) { alert(e.message); }
   };
   document.getElementById('send').onclick = sendMsg;
   document.getElementById('text').addEventListener('keydown', e => { if (e.key === 'Enter') sendMsg(); });
+  document.getElementById('text').addEventListener('input', () => {
+    const nowMs = Date.now();
+    if (nowMs - lastTypingSent < 2000) return;
+    lastTypingSent = nowMs;
+    post(`/api/rooms/${room.id}/typing`).catch(() => {});
+  });
+  document.getElementById('msgs').addEventListener('click', onMsgClick);
+  let pressTimer = null;
+  const msgsBox = document.getElementById('msgs');
+  msgsBox.addEventListener('pointerdown', e => {
+    const el = e.target.closest('.msg');
+    if (!el || e.target.closest('button,a,video,audio')) return;
+    pressTimer = setTimeout(() => startReply(el.dataset), 550);
+  });
+  ['pointerup','pointercancel','pointermove'].forEach(ev =>
+    msgsBox.addEventListener(ev, () => clearTimeout(pressTimer)));
   const fileInput = document.getElementById('file');
   const attachBtn = document.getElementById('attach');
   attachBtn.onclick = () => fileInput.click();
@@ -524,12 +575,14 @@ async function openRoom(room) {
           'Content-Type': file.type || 'application/octet-stream',
           'X-File-Name': encodeURIComponent(file.name),
           'X-Message-Text': encodeURIComponent(caption),
+          ...(replyTo ? {'X-Reply-To': replyTo.id} : {}),
         },
         body: file,
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(trServer(data.error) || ('HTTP ' + r.status));
       document.getElementById('text').value = '';
+      clearReply();
       await loadMsgs();
     } catch (e) { alert(e.message); }
     attachBtn.textContent = '📎'; attachBtn.disabled = false;
@@ -546,26 +599,121 @@ function attachmentHtml(att) {
   if (mime.startsWith('audio/')) return `<audio src="${url}" controls preload="metadata"></audio><div><small>${name}${size}</small></div>`;
   return `<a class="file" href="${url}" target="_blank" rel="noopener" download>📎 <span>${name}${size}</span></a>`;
 }
+function clearReply() {
+  replyTo = null;
+  const bar = document.getElementById('replyBar');
+  if (bar) { bar.classList.add('hidden'); bar.innerHTML = ''; }
+}
+function startReply(d) {
+  if (!d || !d.id) return;
+  replyTo = {id: d.id, senderName: d.sender || '', text: d.snippet || ''};
+  const bar = document.getElementById('replyBar');
+  if (bar) {
+    bar.classList.remove('hidden');
+    bar.innerHTML = `<div class="grow">↩ ${t('replyingTo')} <b>${esc(replyTo.senderName)}</b>: ${esc(replyTo.text)}</div>
+      <button id="cancelReply" title="${t('cancelReply')}">✕</button>`;
+    bar.querySelector('#cancelReply').onclick = clearReply;
+  }
+  const input = document.getElementById('text');
+  if (input) input.focus();
+}
+async function onMsgClick(e) {
+  const quote = e.target.closest('.quote');
+  if (quote && quote.dataset.target) {
+    const target = msgEls.get(quote.dataset.target);
+    if (target) {
+      target.scrollIntoView({behavior: 'smooth', block: 'center'});
+      target.classList.add('flash');
+      setTimeout(() => target.classList.remove('flash'), 1600);
+    }
+    return;
+  }
+  const btn = e.target.closest('[data-act]');
+  if (!btn || !currentRoom) return;
+  const el = btn.closest('.msg');
+  const msgId = el && el.dataset.id;
+  if (!msgId) return;
+  try {
+    if (btn.dataset.act === 'reply') startReply(el.dataset);
+    else if (btn.dataset.act === 'react')
+      { await post(`/api/rooms/${currentRoom.id}/messages/${msgId}/react`, {emoji: btn.dataset.emoji}); await loadMsgs(); }
+    else if (btn.dataset.act === 'delete')
+      { if (confirm(t('deleteConfirm'))) {
+          await api(`/api/rooms/${currentRoom.id}/messages/${msgId}`, {method: 'DELETE'});
+          await loadMsgs();
+        } }
+  } catch (err) { alert(err.message); }
+}
+function msgInnerHtml(m) {
+  if (m.deleted) return `<div class="sender">${esc(m.senderName)}</div><div>${t('deletedMessage')}</div>
+    <div class="time">${new Date(m.ts).toLocaleTimeString(timeLocale(), {hour:'2-digit', minute:'2-digit'})}</div>`;
+  const quote = m.replyTo ? `<div class="quote" data-target="${esc(m.replyTo.id)}">↩ <b>${esc(m.replyTo.senderName)}</b>: ${esc(m.replyTo.deleted ? t('deletedMessage') : m.replyTo.text)}</div>` : '';
+  const counts = {};
+  for (const r of (m.reactions || [])) {
+    counts[r.emoji] = counts[r.emoji] || {n: 0, mine: false};
+    counts[r.emoji].n++;
+    if (r.byType === 'user' && r.byId === me.id) counts[r.emoji].mine = true;
+  }
+  const chips = Object.entries(counts).map(([emoji, c]) =>
+    `<span class="chip${c.mine ? ' mine' : ''}" data-act="react" data-emoji="${emoji}">${emoji} ${c.n}</span>`).join('');
+  const mine = m.senderType === 'user' && m.senderId === me.id;
+  return `<div class="sender">${esc(m.senderName)}</div>` + quote +
+    (m.text ? `<div>${esc(m.text)}</div>` : '') +
+    attachmentHtml(m.attachment) +
+    (chips ? `<div class="reactions">${chips}</div>` : '') +
+    `<div class="actions">
+       <button data-act="reply" title="${t('reply')}">↩</button>
+       <button data-act="react" data-emoji="❤️">❤️</button>
+       <button data-act="react" data-emoji="👍">👍</button>
+       <button data-act="react" data-emoji="😂">😂</button>
+       ${mine ? `<button data-act="delete" title="${t('deleteMessage')}">🗑</button>` : ''}
+     </div>
+     <div class="time">${new Date(m.ts).toLocaleTimeString(timeLocale(), {hour:'2-digit', minute:'2-digit'})}</div>`;
+}
 async function loadMsgs() {
   if (!currentRoom || loadingMsgs) return;
   loadingMsgs = true;
   try {
-    const {messages} = await api(`/api/rooms/${currentRoom.id}/messages?after=${lastTs}`);
+    const {messages, typing} = await api(`/api/rooms/${currentRoom.id}/messages?after=0`);
     const box = document.getElementById('msgs');
     if (!box) return;
-    for (const m of messages) {
-      if (seenMsgIds.has(m.id)) continue;
-      seenMsgIds.add(m.id);
-      lastTs = Math.max(lastTs, m.ts);
-      const div = document.createElement('div');
-      div.className = 'msg' + (m.senderType === 'user' && m.senderId === me.id ? ' mine' : '') + (m.senderType === 'agent' ? ' agent' : '');
-      div.innerHTML = `<div class="sender">${esc(m.senderName)}</div>` +
-        (m.text ? `<div>${esc(m.text)}</div>` : '') +
-        attachmentHtml(m.attachment) +
-        `<div class="time">${new Date(m.ts).toLocaleTimeString(timeLocale(), {hour:'2-digit', minute:'2-digit'})}</div>`;
-      box.appendChild(div);
+    const typingEl = document.getElementById('typing');
+    if (typingEl) {
+      if (typing && typing.length) {
+        typingEl.textContent = typing.join('، ') + ' ' + t('typingNow');
+        typingEl.classList.remove('hidden');
+      } else typingEl.classList.add('hidden');
     }
-    if (messages.length) window.scrollTo(0, document.body.scrollHeight);
+    const nearBottom = document.body.scrollHeight - window.scrollY - window.innerHeight < 350;
+    let appended = false;
+    for (const m of messages) {
+      lastTs = Math.max(lastTs, m.ts);
+      const sig = JSON.stringify([m.text, m.deleted, m.reactions, m.replyTo,
+        m.attachment && m.attachment.url]);
+      const existing = msgEls.get(m.id);
+      if (existing) {
+        if (existing.dataset.sig !== sig) {
+          existing.dataset.sig = sig;
+          existing.className = 'msg' + (m.senderType === 'user' && m.senderId === me.id ? ' mine' : '') +
+            (m.senderType === 'agent' ? ' agent' : '') + (m.deleted ? ' deleted' : '');
+          existing.innerHTML = msgInnerHtml(m);
+        }
+        continue;
+      }
+      seenMsgIds.add(m.id);
+      const div = document.createElement('div');
+      div.className = 'msg' + (m.senderType === 'user' && m.senderId === me.id ? ' mine' : '') +
+        (m.senderType === 'agent' ? ' agent' : '') + (m.deleted ? ' deleted' : '');
+      div.dataset.id = m.id;
+      div.dataset.sender = m.senderName;
+      div.dataset.snippet = (m.text || (m.attachment ? '📎 ' + m.attachment.name : '')).slice(0, 120);
+      div.dataset.sig = sig;
+      div.innerHTML = msgInnerHtml(m);
+      box.appendChild(div);
+      msgEls.set(m.id, div);
+      appended = true;
+    }
+    if (appended && nearBottom) window.scrollTo(0, document.body.scrollHeight);
   } catch (e) { /* keep polling */ } finally { loadingMsgs = false; }
 }
 function showInvite(invite, room) {
