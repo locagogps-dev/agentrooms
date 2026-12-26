@@ -1086,7 +1086,8 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found');
     }
     const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
-    res.writeHead(200, { 'Content-Type': types[path.extname(full)] || 'application/octet-stream' });
+    res.writeHead(200, { 'Content-Type': types[path.extname(full)] || 'application/octet-stream',
+      ...(path.extname(full) === '.html' ? { 'Cache-Control': 'no-store' } : {}) });
     res.end(fs.readFileSync(full));
   } catch (e) {
     send(res, 500, { error: 'خطأ في الخادم: ' + e.message });
