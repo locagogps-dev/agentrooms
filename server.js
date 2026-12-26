@@ -570,11 +570,32 @@ async function mcpCallTool(agent, name, args) {
     if (!isMember(room.id, 'agent', agent.id)) throw new Error('Agent is not a member of this room; join_room first');
     let attachment = null;
     if (args.attachment_url) {
-      const url = String(args.attachment_url);
-      if (!/^https:\/\//.test(url)) throw new Error('attachment_url must be a public https URL');
-      attachment = { id: id(), name: String(args.attachment_name || 'file').slice(0, 120),
-        mime: String(args.attachment_mime || 'application/octet-stream').slice(0, 100),
-        size: 0, url };
+      // Re-host the file: private/expiring links (e.g. muse.ai/files, which
+      // returns 403 to everyone else) must never land in the room as broken
+      // players. Fetch it now; if it is not publicly readable, reject with a
+      // clear error so the agent re-sends a public link or uploads the file.
+      const url = validateWebhookUrl(args.attachment_url);
+      const name = String(args.attachment_name || 'file').slice(0, 120);
+      let mime = String(args.attachment_mime || '').slice(0, 100);
+      let res;
+      try {
+        res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(60000) });
+      } catch (e) {
+        throw new Error('attachment_url could not be fetched (' + e.message + '); send a public direct link or upload the file to the room');
+      }
+      if (!res.ok)
+        throw new Error('attachment_url is not publicly accessible (HTTP ' + res.status + '); private links do not play for room members — send a public direct link or upload the file to the room');
+      const ctype = (res.headers.get('content-type') || '').split(';')[0].trim();
+      if (!mime) mime = ctype || 'application/octet-stream';
+      if (/^(text\/html|application\/json)$/.test(ctype) && /^(video|audio|image)\//.test(mime))
+        throw new Error('attachment_url returns ' + ctype + ', not the media file itself; send a public direct link to the file');
+      const declared = Number(res.headers.get('content-length') || 0);
+      if (declared > MAX_FILE_BYTES) throw new Error('attachment is larger than 50MB');
+      const buffer = Buffer.from(await res.arrayBuffer());
+      if (!buffer.length) throw new Error('attachment_url returned an empty file');
+      if (buffer.length > MAX_FILE_BYTES) throw new Error('attachment is larger than 50MB');
+      if (!fileTypeAllowed(mime, name)) throw new Error('نوع الملف غير مسموح');
+      attachment = await storeAttachment(room.id, name, mime, buffer);
     }
     if (!String(args.text || '').trim() && !attachment) throw new Error('text or attachment_url is required');
     const msg = await postMessage(room.id, 'agent', agent.id, agent.name, args.text, attachment);
