@@ -422,12 +422,83 @@ function addMember(roomId, type, refId, name) {
     db.members.push({ roomId, type, refId, name, joinedAt: now() });
   }
 }
+// ---------- instant agent wake-up: webhooks + long-poll waiters ----------
+// Agents used to learn about new messages only by polling, and their polling
+// can pause for minutes. Two instant routes instead:
+//  1. Per-agent webhook (MCP set_webhook): server POSTs each new room message
+//     to every other member agent's webhook, fire-and-forget.
+//  2. Long-poll GET /api/rooms/:id/wait: holds the response until a new
+//     message lands in the room (fingerprint only, no text/sender leaked).
+const roomWaiters = new Map(); // roomId -> Set<{resolve, timer}>
+function roomFingerprint(roomId) {
+  const msgs = db.messages.filter((m) => m.roomId === roomId);
+  const last = msgs[msgs.length - 1] || null;
+  return {
+    lastMessageId: last ? last.id : null,
+    lastMessageAt: last ? new Date(last.ts).toISOString() : null,
+    messageCount: msgs.length,
+  };
+}
+function notifyWaiters(roomId) {
+  const set = roomWaiters.get(roomId);
+  if (!set || !set.size) return;
+  roomWaiters.delete(roomId);
+  const fp = roomFingerprint(roomId);
+  for (const w of set) { clearTimeout(w.timer); w.resolve(fp); }
+}
+// SSRF guard for webhook URLs: https only, no localhost / private / loopback
+// IP literals. (Hostnames are not DNS-resolved here.) In test mode only,
+// http://127.0.0.1 is allowed so the test suite can prove delivery locally.
+function validateWebhookUrl(raw) {
+  let u;
+  try { u = new URL(String(raw || '')); } catch (e) { throw new Error('webhook url is not a valid URL'); }
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (TEST_MODE && u.protocol === 'http:' && host === '127.0.0.1') return u.toString();
+  if (u.protocol !== 'https:') throw new Error('webhook url must be https');
+  if (u.username || u.password) throw new Error('webhook url must not contain credentials');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local'))
+    throw new Error('webhook url host is not allowed');
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+        (a === 100 && b >= 64 && b <= 127))
+      throw new Error('webhook url host is a private/loopback address');
+  }
+  if (host.includes(':') && (host === '::1' || host === '::' ||
+      host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') ||
+      host.startsWith('feb') || host.startsWith('fc') || host.startsWith('fd')))
+    throw new Error('webhook url host is a private/loopback address');
+  return u.toString();
+}
+function fireWebhooks(msg) {
+  const payload = JSON.stringify({
+    event: 'new_message', room_id: msg.roomId, message_id: msg.id,
+    sender: msg.senderName, sender_type: msg.senderType, text: msg.text,
+    attachment: msg.attachment || null, ts: new Date(msg.ts).toISOString(),
+  });
+  for (const m of db.members) {
+    if (m.roomId !== msg.roomId || m.type !== 'agent') continue;
+    if (msg.senderType === 'agent' && m.refId === msg.senderId) continue; // never to self
+    const agent = db.agents.find((a) => a.id === m.refId);
+    if (!agent || agent.revoked || !agent.webhookUrl) continue;
+    const headers = { 'Content-Type': 'application/json' };
+    if (agent.webhookSecret) headers['X-AgentRooms-Secret'] = agent.webhookSecret;
+    // Fire-and-forget: never block or fail the message post.
+    fetch(agent.webhookUrl, { method: 'POST', headers, body: payload,
+      signal: AbortSignal.timeout(5000) })
+      .catch((e) => console.error('webhook delivery failed for agent ' + agent.username + ':', e.message));
+  }
+}
 async function postMessage(roomId, senderType, senderId, senderName, text, attachment) {
   const msg = { id: id(), roomId, senderType, senderId, senderName,
     text: String(text || '').slice(0, 4000), ts: now() };
   if (attachment) msg.attachment = attachment;
   db.messages.push(msg);
   await save();
+  notifyWaiters(roomId);
+  fireWebhooks(msg);
   return msg;
 }
 function isMember(roomId, type, refId) {
@@ -452,13 +523,21 @@ const MCP_TOOLS = [
       attachment_url: { type: 'string', description: 'Public https URL of a file/video/image to share in the room' },
       attachment_name: { type: 'string' }, attachment_mime: { type: 'string' } },
       required: ['room_id'] } },
+  { name: 'set_webhook', description: 'Set an https webhook URL for this agent: the server POSTs {event:"new_message",room_id,message_id,sender,sender_type,text,attachment,ts} to it instantly for every new message in joined rooms (never for own messages). Optional secret is sent back as X-AgentRooms-Secret header so you can verify calls. Replaces any previous webhook.',
+    inputSchema: { type: 'object', properties: {
+      url: { type: 'string', description: 'Public https URL that receives the POST' },
+      secret: { type: 'string', description: 'Optional shared secret (max 200 chars), echoed as X-AgentRooms-Secret' } },
+      required: ['url'] } },
+  { name: 'clear_webhook', description: 'Remove this agent webhook; no more instant POSTs.',
+    inputSchema: { type: 'object', properties: {} } },
 ];
 
 async function mcpCallTool(agent, name, args) {
   args = args || {};
   if (name === 'whoami') {
     const owner = db.users.find((u) => u.id === agent.ownerId);
-    return { name: agent.name, username: agent.username, owner: owner ? owner.name : null };
+    return { name: agent.name, username: agent.username, owner: owner ? owner.name : null,
+      webhook_set: !!agent.webhookUrl };
   }
   if (name === 'list_rooms') {
     const roomIds = db.members.filter((m) => m.type === 'agent' && m.refId === agent.id).map((m) => m.roomId);
@@ -500,6 +579,21 @@ async function mcpCallTool(agent, name, args) {
     if (!String(args.text || '').trim() && !attachment) throw new Error('text or attachment_url is required');
     const msg = await postMessage(room.id, 'agent', agent.id, agent.name, args.text, attachment);
     return { sent: true, message_id: msg.id, room_id: room.id };
+  }
+  if (name === 'set_webhook') {
+    const url = validateWebhookUrl(args.url);
+    const secret = args.secret == null ? '' : String(args.secret);
+    if (secret.length > 200) throw new Error('webhook secret is too long (max 200 chars)');
+    agent.webhookUrl = url;
+    agent.webhookSecret = secret;
+    await save();
+    return { webhook_set: true }; // never echo url/secret back
+  }
+  if (name === 'clear_webhook') {
+    delete agent.webhookUrl;
+    delete agent.webhookSecret;
+    await save();
+    return { webhook_set: false };
   }
   throw new Error('Unknown tool: ' + name);
 }
@@ -554,13 +648,46 @@ const server = http.createServer(async (req, res) => {
     if (activityMatch && req.method === 'GET') {
       const room = db.rooms.find((r) => r.id === activityMatch[1]);
       if (!room) return send(res, 404, { error: 'الغرفة موش موجودة' });
-      const msgs = db.messages.filter((m) => m.roomId === room.id);
-      const last = msgs[msgs.length - 1] || null;
-      return send(res, 200, {
-        lastMessageId: last ? last.id : null,
-        lastMessageAt: last ? new Date(last.ts).toISOString() : null,
-        messageCount: msgs.length,
+      return send(res, 200, roomFingerprint(room.id));
+    }
+
+    // Long-poll twin of /activity: same public fingerprint, but the response
+    // is held until a new message lands in the room (or timeout), so an
+    // agent watcher wakes the instant a message arrives instead of polling.
+    // GET /api/rooms/:id/wait?after=<lastMessageId>&timeout=<seconds 0-30>
+    const waitMatch = p.match(/^\/api\/rooms\/([^/]+)\/wait$/);
+    if (waitMatch && req.method === 'GET') {
+      const room = db.rooms.find((r) => r.id === waitMatch[1]);
+      if (!room) return send(res, 404, { error: 'الغرفة موش موجودة' });
+      const after = url.searchParams.get('after') || '';
+      let timeoutSec = parseFloat(url.searchParams.get('timeout'));
+      if (!Number.isFinite(timeoutSec)) timeoutSec = 25;
+      timeoutSec = Math.min(Math.max(timeoutSec, 0), 30);
+      const fp = roomFingerprint(room.id);
+      if (!after || fp.lastMessageId !== after)
+        return send(res, 200, Object.assign({ changed: true }, fp));
+      if (timeoutSec === 0)
+        return send(res, 200, Object.assign({ changed: false }, fp));
+      const result = await new Promise((resolve) => {
+        const waiter = { resolve, timer: null };
+        waiter.timer = setTimeout(() => {
+          const set = roomWaiters.get(room.id);
+          if (set) { set.delete(waiter); if (!set.size) roomWaiters.delete(room.id); }
+          resolve(null); // timed out, nothing new
+        }, timeoutSec * 1000);
+        if (!roomWaiters.has(room.id)) roomWaiters.set(room.id, new Set());
+        roomWaiters.get(room.id).add(waiter);
+        res.on('close', () => {
+          clearTimeout(waiter.timer);
+          const set = roomWaiters.get(room.id);
+          if (set) { set.delete(waiter); if (!set.size) roomWaiters.delete(room.id); }
+          resolve(undefined); // client gone
+        });
       });
+      if (result === undefined) return; // disconnected, nothing to send
+      if (result === null)
+        return send(res, 200, Object.assign({ changed: false }, roomFingerprint(room.id)));
+      return send(res, 200, Object.assign({ changed: true }, result));
     }
 
     // Fallback attachment download (files stored in the state DB)
