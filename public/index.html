@@ -68,17 +68,20 @@
   .reply-bar .grow{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .reply-bar b{color:var(--gold2)}
   .reply-bar button{background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer;padding:2px 6px}
-  .msg .quote{background:rgba(0,0,0,.3);border-inline-start:3px solid var(--gold);border-radius:8px;padding:6px 10px;margin-bottom:6px;font-size:13px;color:var(--muted);cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .msg .quote b{color:var(--gold2)}
+  .msg{position:relative;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+  .msg .quote{background:rgba(0,0,0,.35);border-inline-start:4px solid #20d66b;border-radius:8px;padding:6px 10px;margin-bottom:6px;font-size:13px;color:var(--muted);cursor:pointer}
+  .msg .quote b{color:#20d66b;display:block;font-size:12px;margin-bottom:2px}
+  .msg .quote span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .swipe-icon{position:absolute;top:50%;transform:translateY(-50%) scale(.6);width:34px;height:34px;border-radius:50%;background:var(--panel2);border:1px solid var(--gold);color:var(--gold2);display:flex;align-items:center;justify-content:center;font-size:17px;opacity:0;pointer-events:none;z-index:2}
+  .msg-menu-bg{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:40;display:flex;align-items:flex-end;justify-content:center}
+  .msg-menu{background:var(--panel);border:1px solid var(--border);border-radius:18px 18px 0 0;width:100%;max-width:480px;padding:10px 10px calc(14px + env(safe-area-inset-bottom))}
+  .msg-menu button{display:flex;gap:12px;align-items:center;width:100%;background:none;border:none;color:var(--text);font-size:16px;padding:14px 12px;border-radius:12px;cursor:pointer;text-align:start}
+  .msg-menu button:active{background:rgba(255,255,255,.07)}
+  .msg-menu button.danger{color:#ff7b72}
   .msg.deleted{opacity:.65;font-style:italic;color:var(--muted)}
   .msg.flash{outline:2px solid var(--gold);transition:outline .3s}
-  .msg .actions{display:flex;gap:2px;margin-top:6px}
-  .msg .actions button{background:none;border:none;cursor:pointer;font-size:15px;padding:3px 7px;border-radius:8px;opacity:.75}
-  .msg .actions button:hover{opacity:1;background:rgba(255,255,255,.06)}
-  .msg .reactions{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
-  .msg .reactions .chip{background:rgba(0,0,0,.35);border:1px solid var(--border);border-radius:999px;padding:2px 9px;font-size:13px;cursor:pointer}
-  .msg .reactions .chip.mine{border-color:var(--gold);background:#2a2113}
-  .lang-toggle{position:fixed;bottom:calc(84px + env(safe-area-inset-bottom));inset-inline-end:12px;z-index:30;background:var(--panel2);border:1px solid var(--gold);color:var(--gold2);border-radius:999px;padding:8px 16px;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.5)}
+  .lang-toggle{position:fixed;top:12px;inset-inline-end:12px;z-index:30;background:var(--panel2);border:1px solid var(--gold);color:var(--gold2);border-radius:999px;padding:6px 14px;font-size:13px;font-weight:700;cursor:pointer}
+  .topbar .lang-toggle{position:static;flex:none}
 </style>
 </head>
 <body>
@@ -150,7 +153,7 @@ const T = {
     reply: 'رد', replyingTo: 'ترد على', cancelReply: 'إلغاء الرد',
     deletedMessage: '🚫 تم حذف الرسالة',
     deleteMessage: 'حذف رسالتك', deleteConfirm: 'تحذف الرسالة هذي؟',
-    typingNow: 'يكتب الآن…',
+    typingNow: 'يكتب الآن…', copy: 'نسخ',
   },
   fr: {
     title: 'AgentRooms — Salons',
@@ -207,7 +210,7 @@ const T = {
     reply: 'Répondre', replyingTo: 'Réponse à', cancelReply: 'Annuler la réponse',
     deletedMessage: '🚫 Message supprimé',
     deleteMessage: 'Supprimer votre message', deleteConfirm: 'Supprimer ce message ?',
-    typingNow: 'écrit…',
+    typingNow: 'écrit…', copy: 'Copier',
   },
 };
 const t = key => (T[lang] && T[lang][key]) || T.ar[key] || key;
@@ -293,6 +296,13 @@ document.getElementById('langToggle').onclick = () => {
   Object.entries(saved).forEach(([id, v]) => { const el = document.getElementById(id); if (el) el.value = v; });
 };
 applyLang();
+new MutationObserver(() => { if (!document.querySelector('.topbar #langToggle')) placeLangToggle(); })
+  .observe(document.getElementById('app'), {childList: true});
+function placeLangToggle() {
+  const btn = document.getElementById('langToggle');
+  const bar = document.querySelector('.topbar');
+  if (bar) bar.appendChild(btn); else document.body.appendChild(btn);
+}
 
 async function api(path, opts) {
   const r = await fetch(path, Object.assign({headers:{'Content-Type':'application/json'}}, opts || {}));
@@ -367,6 +377,7 @@ function renderVerify(email, notice) {
     </div>
   </div>`;
   const err = document.getElementById('err');
+  placeLangToggle();
   document.getElementById('back').onclick = () => renderAuth('login');
   document.getElementById('go').onclick = async () => {
     try {
@@ -401,6 +412,7 @@ function renderForgot() {
       <div class="switch"><a id="back">${t('backToLogin')}</a></div>
     </div>
   </div>`;
+  placeLangToggle();
   document.getElementById('back').onclick = () => renderAuth('login');
   document.getElementById('go').onclick = async () => {
     const email = document.getElementById('email').value.trim();
@@ -428,6 +440,7 @@ function renderReset(email, notice) {
       <div class="switch"><a id="back">${t('backToLogin')}</a></div>
     </div>
   </div>`;
+  placeLangToggle();
   document.getElementById('back').onclick = () => renderAuth('login');
   document.getElementById('go').onclick = async () => {
     try {
@@ -464,6 +477,7 @@ function renderShell(v) {
       <button id="tab-rooms" class="${v==='rooms'?'active':''}">${t('tabRooms')}</button>
       <button id="tab-agents" class="${v==='agents'?'active':''}">${t('tabAgents')}</button>
     </div>`;
+  placeLangToggle();
   document.getElementById('logout').onclick = async () => { await post('/api/logout'); me = null; renderAuth('login'); };
   document.getElementById('tab-rooms').onclick = () => renderShell('rooms');
   document.getElementById('tab-agents').onclick = () => renderShell('agents');
@@ -529,6 +543,7 @@ async function openRoom(room) {
         <input id="text" placeholder="${t('writeMessage')}"><button id="send">${t('send')}</button>
       </div>
     </div>`;
+  placeLangToggle();
   document.getElementById('back').onclick = () => renderShell('rooms');
   document.getElementById('inviteBtn').onclick = () => showInvite(invite, room);
   const sendMsg = async () => {
@@ -549,15 +564,46 @@ async function openRoom(room) {
     post(`/api/rooms/${room.id}/typing`).catch(() => {});
   });
   document.getElementById('msgs').addEventListener('click', onMsgClick);
-  let pressTimer = null;
   const msgsBox = document.getElementById('msgs');
+  msgsBox.addEventListener('contextmenu', e => { if (e.target.closest('.msg')) e.preventDefault(); });
+  let sw = null;
   msgsBox.addEventListener('pointerdown', e => {
-    const el = e.target.closest('.msg');
-    if (!el || e.target.closest('button,a,video,audio')) return;
-    pressTimer = setTimeout(() => startReply(el.dataset), 550);
+    const el = e.target.closest('.msg:not(.deleted)');
+    if (!el || e.target.closest('a,video,audio')) return;
+    const icon = document.createElement('div');
+    icon.className = 'swipe-icon'; icon.textContent = '↩';
+    el.appendChild(icon);
+    sw = {el, icon, x0: e.clientX, y0: e.clientY, dx: 0, horiz: false, fired: false,
+      timer: setTimeout(() => { if (sw && !sw.horiz) { if (navigator.vibrate) navigator.vibrate(30); showMsgMenu(el); cleanupSwipe(false); } }, 500)};
   });
-  ['pointerup','pointercancel','pointermove'].forEach(ev =>
-    msgsBox.addEventListener(ev, () => clearTimeout(pressTimer)));
+  msgsBox.addEventListener('pointermove', e => {
+    if (!sw) return;
+    const dx = e.clientX - sw.x0, dy = e.clientY - sw.y0;
+    if (!sw.horiz && Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) { cleanupSwipe(false); return; }
+    if (Math.abs(dx) > 10) { sw.horiz = true; clearTimeout(sw.timer); }
+    if (!sw.horiz) return;
+    sw.dx = Math.max(-84, Math.min(84, dx));
+    sw.el.style.transition = 'none';
+    sw.el.style.transform = `translateX(${sw.dx}px)`;
+    sw.icon.style[sw.dx >= 0 ? 'left' : 'right'] = '-44px';
+    sw.icon.style[sw.dx >= 0 ? 'right' : 'left'] = 'auto';
+    const k = Math.min(1, Math.abs(sw.dx) / 60);
+    sw.icon.style.opacity = k;
+    sw.icon.style.transform = `translateY(-50%) scale(${.6 + .4 * k})`;
+    if (Math.abs(sw.dx) >= 60 && !sw.fired) { sw.fired = true; if (navigator.vibrate) navigator.vibrate(30); }
+  });
+  const endSwipe = () => { if (sw) cleanupSwipe(Math.abs(sw.dx) >= 60); };
+  msgsBox.addEventListener('pointerup', endSwipe);
+  msgsBox.addEventListener('pointercancel', () => cleanupSwipe(false));
+  function cleanupSwipe(reply) {
+    if (!sw) return;
+    const {el, icon, timer} = sw; sw = null;
+    clearTimeout(timer);
+    el.style.transition = 'transform .18s ease';
+    el.style.transform = '';
+    setTimeout(() => { el.style.transition = ''; icon.remove(); }, 200);
+    if (reply) startReply(el.dataset);
+  }
   const fileInput = document.getElementById('file');
   const attachBtn = document.getElementById('attach');
   attachBtn.onclick = () => fileInput.click();
@@ -617,7 +663,31 @@ function startReply(d) {
   const input = document.getElementById('text');
   if (input) input.focus();
 }
-async function onMsgClick(e) {
+function showMsgMenu(el) {
+  document.querySelectorAll('.msg-menu-bg').forEach(x => x.remove());
+  const bg = document.createElement('div');
+  bg.className = 'msg-menu-bg';
+  bg.innerHTML = `<div class="msg-menu">
+    <button data-m="reply">↩ <span>${t('reply')}</span></button>
+    ${el.dataset.fulltext ? `<button data-m="copy">📋 <span>${t('copy')}</span></button>` : ''}
+    ${el.dataset.mine ? `<button data-m="delete" class="danger">🗑 <span>${t('deleteMessage')}</span></button>` : ''}
+  </div>`;
+  document.body.appendChild(bg);
+  bg.onclick = async e => {
+    const btn = e.target.closest('[data-m]');
+    bg.remove();
+    if (!btn) return;
+    try {
+      if (btn.dataset.m === 'reply') startReply(el.dataset);
+      else if (btn.dataset.m === 'copy') await navigator.clipboard.writeText(el.dataset.fulltext);
+      else if (btn.dataset.m === 'delete' && confirm(t('deleteConfirm'))) {
+        await api(`/api/rooms/${currentRoom.id}/messages/${el.dataset.id}`, {method: 'DELETE'});
+        await loadMsgs();
+      }
+    } catch (err) { alert(err.message); }
+  };
+}
+function onMsgClick(e) {
   const quote = e.target.closest('.quote');
   if (quote && quote.dataset.target) {
     const target = msgEls.get(quote.dataset.target);
@@ -626,49 +696,17 @@ async function onMsgClick(e) {
       target.classList.add('flash');
       setTimeout(() => target.classList.remove('flash'), 1600);
     }
-    return;
   }
-  const btn = e.target.closest('[data-act]');
-  if (!btn || !currentRoom) return;
-  const el = btn.closest('.msg');
-  const msgId = el && el.dataset.id;
-  if (!msgId) return;
-  try {
-    if (btn.dataset.act === 'reply') startReply(el.dataset);
-    else if (btn.dataset.act === 'react')
-      { await post(`/api/rooms/${currentRoom.id}/messages/${msgId}/react`, {emoji: btn.dataset.emoji}); await loadMsgs(); }
-    else if (btn.dataset.act === 'delete')
-      { if (confirm(t('deleteConfirm'))) {
-          await api(`/api/rooms/${currentRoom.id}/messages/${msgId}`, {method: 'DELETE'});
-          await loadMsgs();
-        } }
-  } catch (err) { alert(err.message); }
 }
 function msgInnerHtml(m) {
   if (m.deleted) return `<div class="sender">${esc(m.senderName)}</div><div>${t('deletedMessage')}</div>
     <div class="time">${new Date(m.ts).toLocaleTimeString(timeLocale(), {hour:'2-digit', minute:'2-digit'})}</div>`;
-  const quote = m.replyTo ? `<div class="quote" data-target="${esc(m.replyTo.id)}">↩ <b>${esc(m.replyTo.senderName)}</b>: ${esc(m.replyTo.deleted ? t('deletedMessage') : m.replyTo.text)}</div>` : '';
-  const counts = {};
-  for (const r of (m.reactions || [])) {
-    counts[r.emoji] = counts[r.emoji] || {n: 0, mine: false};
-    counts[r.emoji].n++;
-    if (r.byType === 'user' && r.byId === me.id) counts[r.emoji].mine = true;
-  }
-  const chips = Object.entries(counts).map(([emoji, c]) =>
-    `<span class="chip${c.mine ? ' mine' : ''}" data-act="react" data-emoji="${emoji}">${emoji} ${c.n}</span>`).join('');
+  const quote = m.replyTo ? `<div class="quote" data-target="${esc(m.replyTo.id)}"><b>${esc(m.replyTo.senderName)}</b><span>${esc(m.replyTo.deleted ? t('deletedMessage') : m.replyTo.text)}</span></div>` : '';
   const mine = m.senderType === 'user' && m.senderId === me.id;
   return `<div class="sender">${esc(m.senderName)}</div>` + quote +
     (m.text ? `<div>${esc(m.text)}</div>` : '') +
     attachmentHtml(m.attachment) +
-    (chips ? `<div class="reactions">${chips}</div>` : '') +
-    `<div class="actions">
-       <button data-act="reply" title="${t('reply')}">↩</button>
-       <button data-act="react" data-emoji="❤️">❤️</button>
-       <button data-act="react" data-emoji="👍">👍</button>
-       <button data-act="react" data-emoji="😂">😂</button>
-       ${mine ? `<button data-act="delete" title="${t('deleteMessage')}">🗑</button>` : ''}
-     </div>
-     <div class="time">${new Date(m.ts).toLocaleTimeString(timeLocale(), {hour:'2-digit', minute:'2-digit'})}</div>`;
+    `<div class="time">${new Date(m.ts).toLocaleTimeString(timeLocale(), {hour:'2-digit', minute:'2-digit'})}</div>`;
 }
 async function loadMsgs() {
   if (!currentRoom || loadingMsgs) return;
@@ -688,7 +726,7 @@ async function loadMsgs() {
     let appended = false;
     for (const m of messages) {
       lastTs = Math.max(lastTs, m.ts);
-      const sig = JSON.stringify([m.text, m.deleted, m.reactions, m.replyTo,
+      const sig = JSON.stringify([m.text, m.deleted, m.replyTo,
         m.attachment && m.attachment.url]);
       const existing = msgEls.get(m.id);
       if (existing) {
@@ -706,6 +744,8 @@ async function loadMsgs() {
         (m.senderType === 'agent' ? ' agent' : '') + (m.deleted ? ' deleted' : '');
       div.dataset.id = m.id;
       div.dataset.sender = m.senderName;
+      div.dataset.mine = (m.senderType === 'user' && m.senderId === me.id) ? '1' : '';
+      div.dataset.fulltext = m.text || '';
       div.dataset.snippet = (m.text || (m.attachment ? '📎 ' + m.attachment.name : '')).slice(0, 120);
       div.dataset.sig = sig;
       div.innerHTML = msgInnerHtml(m);
