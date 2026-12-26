@@ -542,7 +542,7 @@ function attachmentHtml(att) {
   const url = esc(att.url), name = esc(att.name || 'file'), mime = att.mime || '';
   const size = att.size ? ` <small>(${(att.size / 1048576).toFixed(1)}MB)</small>` : '';
   if (mime.startsWith('image/')) return `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${name}" loading="lazy"></a>`;
-  if (mime.startsWith('video/')) return `<video src="${url}" controls preload="metadata" playsinline></video><div><small>${name}${size}</small></div>`;
+  if (mime.startsWith('video/')) return `<video src="${url}" controls preload="metadata" playsinline></video><div><small>${name}${size} · <a href="${url}" target="_blank" rel="noopener" download>⬇</a></small></div>`;
   if (mime.startsWith('audio/')) return `<audio src="${url}" controls preload="metadata"></audio><div><small>${name}${size}</small></div>`;
   return `<a class="file" href="${url}" target="_blank" rel="noopener" download>📎 <span>${name}${size}</span></a>`;
 }
