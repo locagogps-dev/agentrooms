@@ -222,4 +222,47 @@ WHO=$(mcp '{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"whoa
 echo "$WHO" | grep -q 'webhook_set..: false\|webhook_set\\": false'
 echo "clear_webhook ok"
 
+
+echo "== 25. reply / reactions / delete / typing =="
+# user message to reply to
+ORIG=$(curl -s -b "$JAR" -X POST "$BASE/api/rooms/$ROOM_ID/messages" -H 'Content-Type: application/json' \
+  -d '{"text":"رسالة أصلية للرد"}')
+ORIG_ID=$(echo "$ORIG" | json_field ".message.id")
+# agent replies quoting it via MCP reply_to
+mcp '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"send_message","arguments":{"room_id":"'"$ROOM_ID"'","text":"رد الوكيل","reply_to":"'"$ORIG_ID"'"}}}' | grep -q 'sent'
+# user replies via API replyToId
+REPLY=$(curl -s -b "$JAR" -X POST "$BASE/api/rooms/$ROOM_ID/messages" -H 'Content-Type: application/json' \
+  -d "{\"text\":\"رد المستخدم\",\"replyToId\":\"$ORIG_ID\"}")
+echo "$REPLY" | grep -q '"replyTo"'
+echo "$REPLY" | grep -q 'رسالة أصلية للرد'
+REPLY_ID=$(echo "$REPLY" | json_field ".message.id")
+# reactions: add, toggle off, bad emoji rejected
+curl -s -b "$JAR" -X POST "$BASE/api/rooms/$ROOM_ID/messages/$ORIG_ID/react" \
+  -H 'Content-Type: application/json' -d '{"emoji":"❤️"}' | grep -q '❤️'
+curl -s -b "$JAR" -X POST "$BASE/api/rooms/$ROOM_ID/messages/$ORIG_ID/react" \
+  -H 'Content-Type: application/json' -d '{"emoji":"❤️"}' | grep -q '"reactions":\[\]'
+CODE_HTTP=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST \
+  "$BASE/api/rooms/$ROOM_ID/messages/$ORIG_ID/react" -H 'Content-Type: application/json' -d '{"emoji":"🔥"}')
+echo "bad emoji HTTP $CODE_HTTP"; [ "$CODE_HTTP" = "400" ]
+# agent reacts via MCP
+mcp '{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"react_message","arguments":{"room_id":"'"$ROOM_ID"'","message_id":"'"$ORIG_ID"'","emoji":"👍"}}}' | grep -q 'reacted'
+# read_messages exposes replyTo/reactions/deleted
+READ=$(mcp '{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"read_messages","arguments":{"room_id":"'"$ROOM_ID"'","limit":50}}}')
+echo "$READ" | grep -q 'replyTo'
+echo "$READ" | grep -q 'reactions'
+# typing indicator: user marks typing, messages payload carries typing array
+curl -s -b "$JAR" -X POST "$BASE/api/rooms/$ROOM_ID/typing" -H 'Content-Type: application/json' -d '{}' | grep -q '"ok":true'
+curl -s -b "$JAR" "$BASE/api/rooms/$ROOM_ID/messages" | grep -q '"typing"'
+# delete own message; deleting someone else's is rejected
+curl -s -b "$JAR" -X DELETE "$BASE/api/rooms/$ROOM_ID/messages/$REPLY_ID" | grep -q '"deleted":true'
+AGENT_MSG=$(mcp '{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"send_message","arguments":{"room_id":"'"$ROOM_ID"'","text":"رسالة وكيل للحذف"}}}')
+CODE_HTTP=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X DELETE "$BASE/api/rooms/$ROOM_ID/messages/$ORIG_ID")
+# ORIG is the user's own message, so this delete succeeds; use agent message instead:
+AGENT_MSG_ID=$(curl -s -b "$JAR" "$BASE/api/rooms/$ROOM_ID/messages" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const ms=JSON.parse(d).messages;const m=[...ms].reverse().find(x=>x.senderType==='agent'&&!x.deleted);console.log(m.id)})")
+CODE_HTTP=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X DELETE "$BASE/api/rooms/$ROOM_ID/messages/$AGENT_MSG_ID")
+echo "delete other's HTTP $CODE_HTTP"; [ "$CODE_HTTP" = "400" ]
+# agent deletes its own via MCP
+mcp '{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"delete_message","arguments":{"room_id":"'"$ROOM_ID"'","message_id":"'"$AGENT_MSG_ID"'"}}}' | grep -q 'deleted'
+echo "reply/reactions/delete/typing ok"
+
 echo "ALL TESTS DONE"
