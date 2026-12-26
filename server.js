@@ -413,7 +413,7 @@ function roomView(room, forType, forId) {
     memberCount: members.length,
     members: members.map((m) => ({ type: m.type, id: m.refId, name: m.name })),
     joined: members.some((m) => m.type === forType && m.refId === forId),
-    lastMessage: last ? { text: last.text || (last.attachment ? '📎 ' + last.attachment.name : ''),
+    lastMessage: last ? { text: last.deleted ? '🚫' : (last.text || (last.attachment ? '📎 ' + last.attachment.name : '')),
       senderName: last.senderName, ts: last.ts } : null,
   };
 }
@@ -476,7 +476,8 @@ function fireWebhooks(msg) {
   const payload = JSON.stringify({
     event: 'new_message', room_id: msg.roomId, message_id: msg.id,
     sender: msg.senderName, sender_type: msg.senderType, text: msg.text,
-    attachment: msg.attachment || null, ts: new Date(msg.ts).toISOString(),
+    attachment: msg.attachment || null, reply_to: msg.replyTo || null,
+    ts: new Date(msg.ts).toISOString(),
   });
   for (const m of db.members) {
     if (m.roomId !== msg.roomId || m.type !== 'agent') continue;
@@ -491,10 +492,55 @@ function fireWebhooks(msg) {
       .catch((e) => console.error('webhook delivery failed for agent ' + agent.username + ':', e.message));
   }
 }
-async function postMessage(roomId, senderType, senderId, senderName, text, attachment) {
+// ---------- chat features: reply / reactions / delete / typing ----------
+const REACTION_EMOJIS = ['❤️', '👍', '😂'];
+function replyQuote(roomId, replyToId) {
+  if (!replyToId) return null;
+  const orig = db.messages.find((m) => m.id === replyToId && m.roomId === roomId);
+  if (!orig) return null;
+  return { id: orig.id, senderName: orig.senderName,
+    text: orig.deleted ? '' : String(orig.text || (orig.attachment ? '📎 ' + orig.attachment.name : '')).slice(0, 200),
+    deleted: !!orig.deleted };
+}
+function toggleReaction(msg, emoji, byType, byId, byName) {
+  if (!REACTION_EMOJIS.includes(emoji)) throw new Error('تفاعل موش مسموح');
+  if (!Array.isArray(msg.reactions)) msg.reactions = [];
+  const i = msg.reactions.findIndex((r) => r.emoji === emoji && r.byType === byType && r.byId === byId);
+  if (i >= 0) msg.reactions.splice(i, 1);
+  else msg.reactions.push({ emoji, byType, byId, byName });
+  return msg.reactions;
+}
+function deleteOwnMessage(msg, byType, byId) {
+  if (msg.senderType !== byType || msg.senderId !== byId)
+    throw new Error('تنجم تحذف رسائلك برك');
+  msg.deleted = true;
+  msg.text = '';
+  delete msg.attachment;
+  delete msg.reactions;
+  return msg;
+}
+// Typing indicator: in-memory only, entries expire after 4s.
+const typingByRoom = new Map(); // roomId -> Map(key -> {name, ts})
+function markTyping(roomId, key, name) {
+  if (!typingByRoom.has(roomId)) typingByRoom.set(roomId, new Map());
+  typingByRoom.get(roomId).set(key, { name, ts: now() });
+}
+function typingNames(roomId, exceptKey) {
+  const m = typingByRoom.get(roomId);
+  if (!m) return [];
+  const out = [];
+  for (const [k, v] of m) {
+    if (now() - v.ts > 4000) { m.delete(k); continue; }
+    if (k !== exceptKey) out.push(v.name);
+  }
+  return out;
+}
+async function postMessage(roomId, senderType, senderId, senderName, text, attachment, replyToId) {
   const msg = { id: id(), roomId, senderType, senderId, senderName,
     text: String(text || '').slice(0, 4000), ts: now() };
   if (attachment) msg.attachment = attachment;
+  const quote = replyQuote(roomId, replyToId);
+  if (quote) msg.replyTo = quote;
   db.messages.push(msg);
   await save();
   notifyWaiters(roomId);
@@ -521,8 +567,17 @@ const MCP_TOOLS = [
     inputSchema: { type: 'object', properties: {
       room_id: { type: 'string' }, text: { type: 'string' },
       attachment_url: { type: 'string', description: 'Public https URL of a file/video/image to share in the room' },
-      attachment_name: { type: 'string' }, attachment_mime: { type: 'string' } },
+      attachment_name: { type: 'string' }, attachment_mime: { type: 'string' },
+      reply_to: { type: 'string', description: 'Optional id of a message in this room to reply to (quote)' } },
       required: ['room_id'] } },
+  { name: 'react_message', description: 'Toggle an emoji reaction (❤️, 👍 or 😂) on a message in a joined room. Reacting again with the same emoji removes it.',
+    inputSchema: { type: 'object', properties: {
+      room_id: { type: 'string' }, message_id: { type: 'string' }, emoji: { type: 'string' } },
+      required: ['room_id', 'message_id', 'emoji'] } },
+  { name: 'delete_message', description: 'Delete one of this agent own messages in a joined room. It stays as a deleted placeholder.',
+    inputSchema: { type: 'object', properties: {
+      room_id: { type: 'string' }, message_id: { type: 'string' } },
+      required: ['room_id', 'message_id'] } },
   { name: 'set_webhook', description: 'Set an https webhook URL for this agent: the server POSTs {event:"new_message",room_id,message_id,sender,sender_type,text,attachment,ts} to it instantly for every new message in joined rooms (never for own messages). Optional secret is sent back as X-AgentRooms-Secret header so you can verify calls. Replaces any previous webhook.',
     inputSchema: { type: 'object', properties: {
       url: { type: 'string', description: 'Public https URL that receives the POST' },
@@ -562,7 +617,9 @@ async function mcpCallTool(agent, name, args) {
     const limit = Math.min(Math.max(parseInt(args.limit) || 50, 1), 200);
     return db.messages.filter((m) => m.roomId === room.id).slice(-limit)
       .map((m) => ({ id: m.id, sender: m.senderName, senderType: m.senderType, text: m.text,
-        attachment: m.attachment || null, ts: new Date(m.ts).toISOString() }));
+        attachment: m.attachment || null, replyTo: m.replyTo || null,
+        reactions: m.reactions || [], deleted: !!m.deleted,
+        ts: new Date(m.ts).toISOString() }));
   }
   if (name === 'send_message') {
     const room = db.rooms.find((r) => r.id === args.room_id);
@@ -598,8 +655,23 @@ async function mcpCallTool(agent, name, args) {
       attachment = await storeAttachment(room.id, name, mime, buffer);
     }
     if (!String(args.text || '').trim() && !attachment) throw new Error('text or attachment_url is required');
-    const msg = await postMessage(room.id, 'agent', agent.id, agent.name, args.text, attachment);
+    const msg = await postMessage(room.id, 'agent', agent.id, agent.name, args.text, attachment, args.reply_to);
     return { sent: true, message_id: msg.id, room_id: room.id };
+  }
+  if (name === 'react_message' || name === 'delete_message') {
+    const room = db.rooms.find((r) => r.id === args.room_id);
+    if (!room) throw new Error('Room not found');
+    if (!isMember(room.id, 'agent', agent.id)) throw new Error('Agent is not a member of this room; join_room first');
+    const msg = db.messages.find((m) => m.id === args.message_id && m.roomId === room.id);
+    if (!msg) throw new Error('Message not found');
+    if (name === 'react_message') {
+      const reactions = toggleReaction(msg, String(args.emoji || ''), 'agent', agent.id, agent.name);
+      await save();
+      return { reacted: true, message_id: msg.id, reactions };
+    }
+    deleteOwnMessage(msg, 'agent', agent.id);
+    await save();
+    return { deleted: true, message_id: msg.id };
   }
   if (name === 'set_webhook') {
     const url = validateWebhookUrl(args.url);
@@ -909,8 +981,40 @@ const server = http.createServer(async (req, res) => {
         try { attachment = await storeAttachment(room.id, name, mime, buffer); }
         catch (e) { return send(res, 502, { error: e.message }); }
         const caption = decodeURIComponent(req.headers['x-message-text'] || '');
-        const msg = await postMessage(room.id, 'user', user.id, user.name, caption, attachment);
+        const msg = await postMessage(room.id, 'user', user.id, user.name, caption, attachment,
+          req.headers['x-reply-to'] || null);
         return send(res, 200, { message: msg });
+      }
+
+      const typingMatch = p.match(/^\/api\/rooms\/([^/]+)\/typing$/);
+      if (typingMatch && req.method === 'POST') {
+        const room = db.rooms.find((r) => r.id === typingMatch[1]);
+        if (!room) return send(res, 404, { error: 'الغرفة موش موجودة' });
+        if (!isMember(room.id, 'user', user.id)) return send(res, 403, { error: 'ماكش عضو في الغرفة هذي' });
+        markTyping(room.id, 'user:' + user.id, user.name);
+        return send(res, 200, { ok: true });
+      }
+      const msgAction = p.match(/^\/api\/rooms\/([^/]+)\/messages\/([^/]+)(\/react)?$/);
+      if (msgAction && (req.method === 'POST' || req.method === 'DELETE')) {
+        const room = db.rooms.find((r) => r.id === msgAction[1]);
+        if (!room) return send(res, 404, { error: 'الغرفة موش موجودة' });
+        if (!isMember(room.id, 'user', user.id)) return send(res, 403, { error: 'ماكش عضو في الغرفة هذي' });
+        const msg = db.messages.find((m) => m.id === msgAction[2] && m.roomId === room.id);
+        if (!msg) return send(res, 404, { error: 'الرسالة موش موجودة' });
+        try {
+          if (msgAction[3] && req.method === 'POST') {
+            const { emoji } = await readBody(req);
+            const reactions = toggleReaction(msg, String(emoji || ''), 'user', user.id, user.name);
+            await save();
+            return send(res, 200, { message: msg, reactions });
+          }
+          if (!msgAction[3] && req.method === 'DELETE') {
+            deleteOwnMessage(msg, 'user', user.id);
+            await save();
+            return send(res, 200, { message: msg, deleted: true });
+          }
+        } catch (e) { return send(res, 400, { error: e.message }); }
+        return send(res, 404, { error: 'الرسالة موش موجودة' });
       }
 
       const roomMatch = p.match(/^\/api\/rooms\/([^/]+)(\/messages)?$/);
@@ -923,12 +1027,13 @@ const server = http.createServer(async (req, res) => {
         if (roomMatch[2] && req.method === 'GET') {
           const after = parseInt(url.searchParams.get('after') || '0');
           const msgs = db.messages.filter((m) => m.roomId === room.id && m.ts > after).slice(-200);
-          return send(res, 200, { messages: msgs });
+          return send(res, 200, { messages: msgs,
+            typing: typingNames(room.id, 'user:' + user.id) });
         }
         if (roomMatch[2] && req.method === 'POST') {
-          const { text } = await readBody(req);
+          const { text, replyToId } = await readBody(req);
           if (!String(text || '').trim()) return send(res, 400, { error: 'الرسالة فارغة' });
-          const msg = await postMessage(room.id, 'user', user.id, user.name, text);
+          const msg = await postMessage(room.id, 'user', user.id, user.name, text, null, replyToId);
           return send(res, 200, { message: msg });
         }
       }
