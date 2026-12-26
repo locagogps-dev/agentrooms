@@ -2,12 +2,12 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>AgentRooms — مجلس</title>
 <style>
   :root{--bg:#0a0908;--panel:#141210;--panel2:#1c1916;--gold:#c9a45c;--gold2:#e3c98a;--text:#f2ead9;--muted:#9a8f7a;--border:#2b2620;--danger:#d66}
   *{box-sizing:border-box;margin:0;padding:0}
-  body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100dvh}
+  body{overflow-x:hidden;max-width:100vw;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100dvh}
   .brand{font-family:Georgia,"Times New Roman",serif;font-size:44px;letter-spacing:2px;text-align:center;color:var(--text)}
   .brand small{display:block;font-size:13px;letter-spacing:6px;color:var(--gold);margin-top:2px}
   .wrap{max-width:480px;margin:0 auto;padding:20px 16px 90px}
@@ -38,7 +38,7 @@
   .grow{flex:1;min-width:0}
   h2.page{font-size:20px;margin:18px 0 4px}
   .msgs{display:flex;flex-direction:column;gap:10px;padding:16px 0}
-  .msg{max-width:82%;background:var(--panel2);border:1px solid var(--border);border-radius:16px;padding:10px 14px;align-self:flex-start}
+  .msg{max-width:82%;overflow-wrap:anywhere;word-break:break-word;background:var(--panel2);border:1px solid var(--border);border-radius:16px;padding:10px 14px;align-self:flex-start}
   .msg.mine{align-self:flex-end;background:#2a2113;border-color:#4a3a1c}
   .msg .sender{font-size:12px;color:var(--gold2);font-weight:700;margin-bottom:3px}
   .msg.agent .sender::after{content:" 🤖"}
