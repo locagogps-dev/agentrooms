@@ -146,4 +146,68 @@ echo "== 21. MCP send_message with attachment_url =="
 mcp '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"send_message","arguments":{"room_id":"'"$ROOM_ID"'","text":"فيديو التيست","attachment_url":"https://example.com/video.mp4","attachment_name":"video.mp4","attachment_mime":"video/mp4"}}}' | grep -q 'sent'
 echo "mcp attachment ok"
 
+echo "== 22. long-poll wait (stale after = immediate, fresh after = timeout) =="
+LAST_ID=$(curl -s "$BASE/api/rooms/$ROOM_ID/activity" | json_field ".lastMessageId")
+WAIT=$(curl -s "$BASE/api/rooms/$ROOM_ID/wait?after=stale-id&timeout=5")
+echo "$WAIT"
+echo "$WAIT" | grep -q '"changed":true'
+echo "$WAIT" | grep -q "\"lastMessageId\":\"$LAST_ID\""
+! echo "$WAIT" | grep -q 'sender\|text'
+WAIT=$(curl -s "$BASE/api/rooms/$ROOM_ID/wait?after=$LAST_ID&timeout=1")
+echo "$WAIT"
+echo "$WAIT" | grep -q '"changed":false'
+CODE_HTTP=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/rooms/nope/wait?after=x&timeout=1")
+echo "unknown room wait HTTP $CODE_HTTP"; [ "$CODE_HTTP" = "404" ]
+# held long-poll wakes the instant a message lands
+(curl -s "$BASE/api/rooms/$ROOM_ID/wait?after=$LAST_ID&timeout=10" > /tmp/ar-wait.json) &
+WAIT_PID=$!
+sleep 1
+curl -s -b "$JAR" -X POST "$BASE/api/rooms/$ROOM_ID/messages" -H 'Content-Type: application/json' \
+  -d '{"text":"رسالة توقظ الـ long-poll"}' > /dev/null
+wait $WAIT_PID
+cat /tmp/ar-wait.json; echo
+grep -q '"changed":true' /tmp/ar-wait.json
+echo "long-poll wake ok"
+
+echo "== 23. webhook validation (https only, no localhost/private) =="
+mcp '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"set_webhook","arguments":{"url":"http://example.com/hook"}}}' | grep -q 'isError":true'
+mcp '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"set_webhook","arguments":{"url":"https://localhost/hook"}}}' | grep -q 'isError":true'
+mcp '{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"set_webhook","arguments":{"url":"https://192.168.1.10/hook"}}}' | grep -q 'isError":true'
+mcp '{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"set_webhook","arguments":{"url":"https://example.com/hook","secret":"s3cr3t-value"}}}' | grep -q 'webhook_set'
+echo "validation ok"
+WHO=$(mcp '{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"whoami","arguments":{}}}')
+echo "$WHO" | grep -q 'webhook_set'
+! echo "$WHO" | grep -q 's3cr3t-value\|example.com'
+echo "secret not leaked ok"
+
+echo "== 24. webhook delivery to local receiver (test-mode 127.0.0.1 allowance) =="
+rm -f /tmp/ar-webhook.json /tmp/ar-webhook-headers.txt
+node -e "
+const http=require('http'),fs=require('fs');
+const srv=http.createServer((req,res)=>{let d='';req.on('data',c=>d+=c);req.on('end',()=>{
+  fs.writeFileSync('/tmp/ar-webhook.json',d);
+  fs.writeFileSync('/tmp/ar-webhook-headers.txt',JSON.stringify(req.headers));
+  res.end('ok'); srv.close();});});
+srv.listen(3299,'127.0.0.1');
+setTimeout(()=>process.exit(0),15000);
+" &
+HOOK_PID=$!
+sleep 1
+mcp '{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"set_webhook","arguments":{"url":"http://127.0.0.1:3299/hook","secret":"test-secret-123"}}}' | grep -q 'webhook_set'
+curl -s -b "$JAR" -X POST "$BASE/api/rooms/$ROOM_ID/messages" -H 'Content-Type: application/json' \
+  -d '{"text":"رسالة للويب هوك"}' > /dev/null
+for i in $(seq 1 20); do [ -f /tmp/ar-webhook.json ] && break; sleep 0.5; done
+cat /tmp/ar-webhook.json; echo
+grep -q '"event":"new_message"' /tmp/ar-webhook.json
+grep -q "\"room_id\":\"$ROOM_ID\"" /tmp/ar-webhook.json
+grep -q 'test-secret-123' /tmp/ar-webhook-headers.txt
+kill $HOOK_PID 2>/dev/null || true
+echo "webhook delivery ok"
+# agent's own message must NOT fire its own webhook: clear, then re-set to dead
+# receiver is gone; just verify clear_webhook works and whoami flips back
+mcp '{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"clear_webhook","arguments":{}}}' | grep -q 'webhook_set'
+WHO=$(mcp '{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"whoami","arguments":{}}}')
+echo "$WHO" | grep -q 'webhook_set..: false\|webhook_set\\": false'
+echo "clear_webhook ok"
+
 echo "ALL TESTS DONE"
